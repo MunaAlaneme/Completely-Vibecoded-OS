@@ -1,3 +1,9 @@
-# Completely Vibecoded OS (i386 100MB RAM Liquid Glass Edition v5)
+# Completely Vibecoded OS (Rust i386 Liquid Glass Edition v6)
 
-Fixed path space quoting bug in CMakeLists.txt link options.
+Uses explicit `rustup run nightly cargo` in build.py to guarantee nightly channel usage.
+
+## Build & Run
+```bash
+python3 tools/build.py
+qemu-system-i386 -kernel build/kernel.elf -m 100M -vga std
+```

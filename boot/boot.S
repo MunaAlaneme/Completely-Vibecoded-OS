@@ -1,4 +1,4 @@
-/* Multiboot 1 Header for i386 QEMU (-kernel) and GRUB ISO */
+/* Multiboot 1 Header for i386 Rust Kernel */
 .set ALIGN,    1<<0
 .set MEMINFO,  1<<1
 .set FLAGS,    ALIGN | MEMINFO
@@ -14,15 +14,19 @@
 .section .bss
 .align 16
 stack_bottom:
-.skip 16384 /* 16 KiB stack */
+.skip 32768
 stack_top:
 
 .section .text
 .global _start_multiboot
 .type _start_multiboot, @function
 _start_multiboot:
-    mov $stack_top, %esp
-    call kernel_main
     cli
+    mov $stack_top, %esp
+    push %ebx
+    push %eax
+    call kernel_main
 1:  hlt
     jmp 1b
+
+.section .note.GNU-stack,"",@progbits

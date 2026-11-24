@@ -1,0 +1,12 @@
+[package]
+name = "vibecoded_os_rust"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1

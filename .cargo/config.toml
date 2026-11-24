@@ -1,0 +1,6 @@
+[target.i686-unknown-none-elf]
+rustflags = [
+    "-C", "link-arg=-Tlinker.ld",
+    "-C", "relocation-model=static",
+    "-C", "code-model=kernel"
+]
