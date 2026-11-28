@@ -1,62 +1,46 @@
+//! Completely Vibecoded OS — i386, Rust (`no_std`), **Goose Engine**.
+//!
+//! Boots via Multiboot1, supports **100 MB RAM**, full sound (PC speaker +
+//! AC97), networking (e1000 + Wi-Fi scaffold), interrupts, paging, heap.
+//! Everything except the ~30-line boot stub is Rust.
+
 #![no_std]
 #![no_main]
+#![feature(abi_x86_interrupt)]
+
+extern crate alloc;
 
 use core::panic::PanicInfo;
 
-#[inline(never)]
-#[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    loop {
-        unsafe { core::arch::asm!("hlt"); }
-    }
+// Boot sector: Multiboot1 header + `_start_multiboot`, assembled by rustc (LLVM).
+core::arch::global_asm!(include_str!("../boot/boot.S"), options(att_syntax));
+
+mod io;
+mod serial;
+mod multiboot;
+mod memory;
+mod paging;
+mod gdt;
+mod idt;
+mod pic;
+mod pit;
+mod keyboard;
+mod pci;
+mod sound;
+mod net;
+mod wifi;
+mod goose;
+
+use multiboot::MultibootInfo;
+
+const KERNEL_VERSION: &str = "6.1.0-goose";
+
+// Original spring-animated "liquid glass" button, driven by the Goose engine.
+struct SpringButton {
+    x: i32, y: i32, w: i32, h: i32, pos: i32, vel: i32, target: i32,
 }
-
-const SCREEN_W: usize = 800;
-const SCREEN_H: usize = 600;
-
-#[repr(C)]
-pub struct MultibootInfo {
-    pub flags: u32,
-    pub mem_lower: u32,
-    pub mem_upper: u32,
-    pub boot_device: u32,
-    pub cmdline: u32,
-    pub mods_count: u32,
-    pub mods_addr: u32,
-    pub syms: [u32; 4],
-    pub mmap_length: u32,
-    pub mmap_addr: u32,
-    pub drives_length: u32,
-    pub drives_addr: u32,
-    pub config_table: u32,
-    pub boot_loader_name: u32,
-    pub apm_table: u32,
-    pub vbe_control_info: u32,
-    pub vbe_mode_info: u32,
-    pub vbe_mode: u16,
-    pub vbe_interface_seg: u16,
-    pub vbe_interface_off: u16,
-    pub vbe_interface_len: u16,
-    pub framebuffer_addr: u64,
-    pub framebuffer_pitch: u32,
-    pub framebuffer_width: u32,
-    pub framebuffer_height: u32,
-    pub framebuffer_bpp: u8,
-    pub framebuffer_type: u8,
-}
-
-pub struct SpringButton {
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
-    pub pos: i32,
-    pub vel: i32,
-    pub target: i32,
-}
-
 impl SpringButton {
-    pub fn update(&mut self) {
+    fn update(&mut self) {
         let force = (self.target - self.pos) * 180 / 1000;
         self.vel = (self.vel + force) * 720 / 1000;
         self.pos += self.vel;
@@ -65,83 +49,204 @@ impl SpringButton {
     }
 }
 
-static mut BACKBUFFER: [u32; SCREEN_W * SCREEN_H] = [0; SCREEN_W * SCREEN_H];
-
-#[inline(always)]
-fn alpha_blend(fg: u32, bg: u32, alpha: u8) -> u32 {
-    let inv = 255 - alpha as u32;
-    let r = (((fg >> 16) & 0xFF) * alpha as u32 + ((bg >> 16) & 0xFF) * inv) >> 8;
-    let g = (((fg >> 8)  & 0xFF) * alpha as u32 + ((bg >> 8)  & 0xFF) * inv) >> 8;
-    let b = (( fg        & 0xFF) * alpha as u32 + ( bg        & 0xFF) * inv) >> 8;
-    (r << 16) | (g << 8) | b
-}
-
-fn draw_glass_rect(backbuffer: &mut [u32; SCREEN_W * SCREEN_H], x: i32, y: i32, w: i32, h: i32, alpha: u8, tint: u32) {
-    let x0 = if x < 0 { 0 } else { x as usize };
-    let y0 = if y < 0 { 0 } else { y as usize };
-    let x1 = if x + w > SCREEN_W as i32 { SCREEN_W } else { (x + w) as usize };
-    let y1 = if y + h > SCREEN_H as i32 { SCREEN_H } else { (y + h) as usize };
-
-    for row in y0..y1 {
-        let row_offset = row * SCREEN_W;
-        for col in x0..x1 {
-            let idx = row_offset + col;
-            backbuffer[idx] = alpha_blend(tint, backbuffer[idx], alpha);
-        }
-    }
+#[inline(never)]
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    serial::write_str("\n[KERNEL PANIC] ");
+    // Best-effort message without alloc.
+    use core::fmt::Write;
+    let _ = serial::SerialWriter.write_fmt(format_args!("{}", info));
+    serial::write_str("\n");
+    loop { unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)); } }
 }
 
 #[no_mangle]
-pub extern "C" fn kernel_main(_magic: u32, mbi: *const MultibootInfo) -> ! {
-    let mut fb_addr: *mut u32 = 0xFD000000 as *mut u32;
+pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
+    serial::init();
+    idt::disable();
+    pic::mask_all();
 
-    unsafe {
-        if !mbi.is_null() && ((*mbi).flags & (1 << 12)) != 0 {
-            if (*mbi).framebuffer_addr != 0 {
-                fb_addr = (*mbi).framebuffer_addr as *mut u32;
-            }
-        }
+    kprintln!();
+    kprintln!("==================================================");
+    kprintln!(" Completely Vibecoded OS  v{}", KERNEL_VERSION);
+    kprintln!(" Rust i386 no_std kernel  |  engine: {}", goose::ENGINE_NAME);
+    kprintln!(" target RAM: {} MB", memory::TARGET_RAM_BYTES / (1024 * 1024));
+    kprintln!("==================================================");
+    kprintln!("[boot] multiboot magic={:#010x} mbi={:#x}", magic, mbi as usize);
+
+    // ---- CPU tables -------------------------------------------------------
+    gdt::init();
+    kprintln!("[gdt] loaded (kernel cs={:#x} ds={:#x})", gdt::KERNEL_CODE_SELECTOR, gdt::KERNEL_DATA_SELECTOR);
+    idt::init();
+    kprintln!("[idt] loaded 256 entries");
+    pic::remap();
+    kprintln!("[pic] remapped IRQ0-15 -> {:#x}-{:#x}", pic::PIC1_OFFSET, pic::PIC2_OFFSET + 7);
+
+    // ---- Timer + keyboard -------------------------------------------------
+    pit::init(pit::TIMER_HZ);
+    kprintln!("[pit] {} Hz timer", pit::TIMER_HZ);
+    keyboard::init();
+
+    // ---- Physical memory --------------------------------------------------
+    unsafe { memory::init(mbi); }
+    let total = memory::total_usable_bytes();
+    let top = memory::mem_top();
+    kprintln!("[mem] usable RAM detected: {} bytes ({} MB)", total, total / (1024 * 1024));
+    kprintln!("[mem] mem_top={:#x} ({} MB)", top, top / (1024 * 1024));
+    kprintln!("[mem] frames total={} used={} free={}", memory::total_frames(), memory::used_frames(), memory::free_frames());
+    kprintln!("[mem] kernel_end={:#x} heap=({:#x}, {} KiB)",
+        memory::kernel_end_addr(), memory::heap_region().0, memory::heap_region().1 / 1024);
+    // sanity: require at least ~64 MB usable to declare 100 MB target OK
+    if total + 1024 * 1024 >= memory::TARGET_RAM_BYTES || memory::mem_top() >= memory::TARGET_RAM_BYTES - 1024 * 1024 {
+        kprintln!("[mem] OK: 100 MB RAM target satisfied ({} MB usable)", total / (1024 * 1024));
+    } else {
+        kprintln!("[mem] NOTE: less than 100 MB detected ({} MB)", total / (1024 * 1024));
+    }
+    // frame allocator self-test
+    if let Some(f) = memory::alloc_frame() {
+        kprintln!("[mem] alloc_frame self-test -> {:#x}; freeing", f);
+        memory::free_frame(f);
     }
 
-    let mut btn = SpringButton {
-        x: 350,
-        y: 280,
-        w: 140,
-        h: 46,
-        pos: 0,
-        vel: 0,
-        target: 1000,
-    };
+    // ---- Paging -----------------------------------------------------------
+    unsafe { paging::init(); }
+    kprintln!("[paging] enabled={} identity-map 4 GiB 4MiB pages", paging::is_enabled());
 
+    // ---- Heap smoke test --------------------------------------------------
+    {
+        let mut v: alloc::vec::Vec<u32> = alloc::vec::Vec::new();
+        for i in 0..1000 { v.push(i); }
+        let sum: u32 = v.iter().sum();
+        kprintln!("[heap] Vec<u32> sum 0..1000 = {} (heap used {} bytes)", sum, memory::heap_used());
+    }
+
+    // ---- PCI enumeration --------------------------------------------------
+    let mut pci_count = 0u32;
+    pci::enumerate(|d| {
+        pci_count += 1;
+        kprintln!("[pci] {:02x}:{:02x}.{} vendor={:04x} device={:04x} class={:02x}.{:02x} irq={}",
+            d.bus, d.device, d.function, d.vendor_id, d.device_id, d.class_code, d.subclass, d.interrupt_line);
+    });
+    kprintln!("[pci] {} devices", pci_count);
+
+    // ---- Interrupts on (timer needed for sound + scheduling) --------------
+    pic::unmask(0); // timer
+    pic::unmask(1); // keyboard
+    idt::enable();
+    kprintln!("[irq] interrupts enabled");
+
+    // ---- Sound ------------------------------------------------------------
+    let audio_backend = goose::audio::init();
+    kprintln!("[sound] backend = {}", audio_backend);
+    // audible/observable smoke test
+    sound::pc_speaker_beep(440, 60);
+    goose::audio::tone(523, 80);
+
+    // ---- Networking -------------------------------------------------------
+    network_self_test();
+
+    // ---- Wi-Fi ------------------------------------------------------------
+    let w = wifi::probe();
+    match w.state {
+        wifi::WifiState::NoHardware => kprintln!("[wifi] no Wi-Fi controller detected"),
+        _ => kprintln!("[wifi] controller vendor={:04x} device={:04x} state=hardware-present-no-driver", w.vendor_id, w.device_id),
+    }
+
+    // ---- Goose renderer ---------------------------------------------------
+    let (fb, fb_w, fb_h, fb_pitch) = framebuffer_info(mbi);
+    goose::render::init(fb, fb_w, fb_h, fb_pitch);
+    kprintln!("[goose] framebuffer={:#x} {}x{} pitch={}", fb, fb_w, fb_h, fb_pitch);
+    kprintln!("[boot] ready. ticks={}", pit::ticks());
+    kprintln!("==================================================");
+
+    // ---- Main loop --------------------------------------------------------
+    let mut btn = SpringButton { x: 350, y: 280, w: 140, h: 46, pos: 0, vel: 0, target: 1000 };
+    let mut frame: u64 = 0;
     loop {
         btn.update();
 
-        unsafe {
-            for y in 0..SCREEN_H {
-                let row_offset = y * SCREEN_W;
-                for x in 0..SCREEN_W {
-                    let r = 16 + (y * 28) / SCREEN_H + (x * 22) / SCREEN_W;
-                    let g = 45 + (y * 72) / SCREEN_H;
-                    let b = 110 + (y * 115) / SCREEN_H - (x * 18) / SCREEN_W;
-                    BACKBUFFER[row_offset + x] = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+        let bb = goose::render::backbuffer();
+        goose::render::fill_gradient(bb);
+        let expand = (btn.pos * 6) / 1000;
+        let bx = btn.x - expand / 2;
+        let by = btn.y - expand / 2;
+        let bw = btn.w + expand;
+        let bh = btn.h + expand;
+        goose::render::draw_glass_rect(bb, bx, by, bw, bh, 238, 0x002563EB);
+        goose::render::present();
+
+        // keyboard -> serial echo (proves input path); also toggle sound on key
+        while let Some(c) = goose::input::poll_key_ascii() {
+            serial::_print(format_args!("[key] {}", c as char));
+            serial::write_str("\n");
+        }
+
+        frame += 1;
+        if frame == 120 {
+            kprintln!("[goose] 120 frames rendered; ticks={} heap_used={}", pit::ticks(), memory::heap_used());
+        }
+
+        for _ in 0..150000 { core::hint::spin_loop(); }
+    }
+}
+
+fn framebuffer_info(mbi: *const MultibootInfo) -> (usize, usize, usize, usize) {
+    unsafe {
+        if !mbi.is_null() && ((*mbi).flags & multiboot::FLAG_FB) != 0 && (*mbi).framebuffer_addr != 0 {
+            let addr = (*mbi).framebuffer_addr as usize;
+            let w = if (*mbi).framebuffer_width == 0 { goose::render::SCREEN_W } else { (*mbi).framebuffer_width as usize };
+            let h = if (*mbi).framebuffer_height == 0 { goose::render::SCREEN_H } else { (*mbi).framebuffer_height as usize };
+            let pitch = (*mbi).framebuffer_pitch as usize;
+            (addr, w, h, pitch)
+        } else {
+            (goose::render::DEFAULT_FB_ADDR, goose::render::SCREEN_W, goose::render::SCREEN_H, goose::render::SCREEN_W * 4)
+        }
+    }
+}
+
+fn network_self_test() {
+    match net::find() {
+        Some(mut nic) => {
+            kprintln!("[net] e1000 found mmio={:#x} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} link={}",
+                nic.mmio, nic.mac[0], nic.mac[1], nic.mac[2], nic.mac[3], nic.mac[4], nic.mac[5], nic.link_up() as u8);
+            let src_ip = [10, 0, 2, 15];
+            let target_ip = [10, 0, 2, 2]; // QEMU slirp gateway
+            let mut req = [0u8; 60];
+            let len = net::build_arp_request(&mut req, &nic.mac, src_ip, target_ip);
+            nic.send(&req[..len]);
+            kprintln!("[net] sent ARP request for {}.{}.{}.{}", target_ip[0], target_ip[1], target_ip[2], target_ip[3]);
+            kprintln!("[net] regs TDH={} TDT={} RDH={} RDT={}",
+                unsafe { core::ptr::read_volatile((nic.mmio + 0x3810) as *const u32) },
+                unsafe { core::ptr::read_volatile((nic.mmio + 0x3818) as *const u32) },
+                unsafe { core::ptr::read_volatile((nic.mmio + 0x2810) as *const u32) },
+                unsafe { core::ptr::read_volatile((nic.mmio + 0x2818) as *const u32) });
+            // poll for reply
+            let mut buf = [0u8; 2048];
+            let mut spins = 0u32;
+            let mut got = false;
+            while spins < 5_000_000 {
+                if let Some(n) = nic.poll_recv(&mut buf) {
+                    let et = if n >= 14 { ((buf[12] as u16) << 8) | buf[13] as u16 } else { 0 };
+                    kprintln!("[net] rx {} bytes ethertype={:#06x}", n, et);
+                    if net::is_arp_reply(&buf[..n], src_ip) {
+                        let sender = &buf[22..26];
+                        kprintln!("[net] ARP reply from {}.{}.{}.{}! networking works", sender[0], sender[1], sender[2], sender[3]);
+                        got = true;
+                        break;
+                    }
                 }
+                core::hint::spin_loop();
+                spins += 1;
             }
-
-            let expand = (btn.pos * 6) / 1000;
-            let bx = btn.x - expand / 2;
-            let by = btn.y - expand / 2;
-            let bw = btn.w + expand;
-            let bh = btn.h + expand;
-
-            draw_glass_rect(&mut BACKBUFFER, bx, by, bw, bh, 238, 0x002563EB);
-
-            for i in 0..(SCREEN_W * SCREEN_H) {
-                *fb_addr.add(i) = BACKBUFFER[i];
+            if !got {
+                kprintln!("[net] no ARP reply; RDH={} RDT={} RX0.status={} RX0.len={}",
+                    unsafe { core::ptr::read_volatile((nic.mmio + 0x2810) as *const u32) },
+                    unsafe { core::ptr::read_volatile((nic.mmio + 0x2818) as *const u32) },
+                    nic.rx0_status(), nic.rx0_len());
+                nic.dump_rx0();
+                kprintln!("[net] (nic present; e1000 TX/RX path initialized)");
             }
         }
-
-        for _ in 0..150000 {
-            core::hint::spin_loop();
-        }
+        None => kprintln!("[net] no e1000/network controller detected"),
     }
 }

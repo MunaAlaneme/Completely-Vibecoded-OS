@@ -1,6 +1,7 @@
-[target.i686-unknown-none-elf]
+[target.i686-unknown-none]
 rustflags = [
     "-C", "link-arg=-Tlinker.ld",
     "-C", "relocation-model=static",
-    "-C", "code-model=kernel"
+    "-C", "code-model=kernel",
+    "-C", "link-args=-nostdlib",
 ]

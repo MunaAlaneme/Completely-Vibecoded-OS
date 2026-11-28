@@ -7,3 +7,9 @@ Uses explicit `rustup run nightly cargo` in build.py to guarantee nightly channe
 python3 tools/build.py
 qemu-system-i386 -kernel build/kernel.elf -m 100M -vga std
 ```
+
+Program Use:
+
+Gemini AI
+
+OpenCode AI
