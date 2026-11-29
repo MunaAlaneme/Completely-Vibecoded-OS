@@ -36,7 +36,7 @@ pub fn init(fb_addr: usize, w: usize, h: usize, pitch_bytes: usize) {
     set_framebuffer(fb_addr);
     let pitch_px = if pitch_bytes >= 4 { pitch_bytes / 4 } else { w.max(1) };
     set_resolution(w, h);
-    set_hw_resolution(w.max(1), h.max(1), pitch_px.max(1));
+    set_hw_resolution(w.max(1), h.max(1), pitch_px.max(1)); // trust bootloader; present clamps safely
 }
 
 pub fn set_framebuffer(addr: usize) { unsafe { (*core::ptr::addr_of_mut!(RENDERER)).fb = addr as *mut u32; } }
@@ -183,7 +183,8 @@ pub fn present() {
             let srow = &src[sy * w..sy * w + w];
             let drow = r.fb.add(dy * pitch);
             let mut dx = 0usize;
-            while dx < fw {
+            let dxmax = fw.min(pitch);
+            while dx < dxmax {
                 let sx = dx * w / fw;
                 core::ptr::write_volatile(drow.add(dx), srow[sx]);
                 dx += 1;

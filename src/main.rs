@@ -28,6 +28,7 @@ mod keyboard;
 mod mouse;
 mod font;
 mod ui;
+mod apps;
 mod goose_lang;
 mod pci;
 mod sound;

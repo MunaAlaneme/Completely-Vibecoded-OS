@@ -107,7 +107,7 @@ def main():
     print("        -audiodev pa,id=a0 -device AC97,audiodev=a0 -machine pcspk-audiodev=a0 \\")
     print("        -netdev user,id=n0 -device e1000,netdev=n0")
     if iso_path:
-        print("[*] Run ISO (recommended, real 800x600 framebuffer):")
+        print("[*] Run ISO (recommended, real 1280x720 framebuffer):")
         print(f"    qemu-system-i386 -cdrom {iso_path} -m {TARGET_RAM} -vga std -serial stdio")
 
 
