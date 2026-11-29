@@ -55,31 +55,32 @@ fn set_entry(index: usize, handler: usize) {
 pub fn init() {
     unsafe {
         // CPU exceptions 0..31
-        set_entry(0, exception_0 as usize);
-        set_entry(1, exception_1 as usize);
-        set_entry(2, exception_2 as usize);
-        set_entry(3, exception_3 as usize);
-        set_entry(4, exception_4 as usize);
-        set_entry(5, exception_5 as usize);
-        set_entry(6, exception_6 as usize);
-        set_entry(7, exception_7 as usize);
-        set_entry(8, exception_8 as usize);
-        set_entry(9, exception_9 as usize);
-        set_entry(10, exception_10 as usize);
-        set_entry(11, exception_11 as usize);
-        set_entry(12, exception_12 as usize);
-        set_entry(13, exception_13 as usize);
-        set_entry(14, exception_14 as usize);
-        set_entry(15, exception_15 as usize);
-        set_entry(16, exception_16 as usize);
-        set_entry(17, exception_17 as usize);
-        set_entry(18, exception_18 as usize);
-        set_entry(19, exception_19 as usize);
+        set_entry(0, exception_0 as *const () as usize);
+        set_entry(1, exception_1 as *const () as usize);
+        set_entry(2, exception_2 as *const () as usize);
+        set_entry(3, exception_3 as *const () as usize);
+        set_entry(4, exception_4 as *const () as usize);
+        set_entry(5, exception_5 as *const () as usize);
+        set_entry(6, exception_6 as *const () as usize);
+        set_entry(7, exception_7 as *const () as usize);
+        set_entry(8, exception_8 as *const () as usize);
+        set_entry(9, exception_9 as *const () as usize);
+        set_entry(10, exception_10 as *const () as usize);
+        set_entry(11, exception_11 as *const () as usize);
+        set_entry(12, exception_12 as *const () as usize);
+        set_entry(13, exception_13 as *const () as usize);
+        set_entry(14, exception_14 as *const () as usize);
+        set_entry(15, exception_15 as *const () as usize);
+        set_entry(16, exception_16 as *const () as usize);
+        set_entry(17, exception_17 as *const () as usize);
+        set_entry(18, exception_18 as *const () as usize);
+        set_entry(19, exception_19 as *const () as usize);
 
         // Hardware IRQs (remapped by PIC to vectors 0x20..0x2F)
-        set_entry(pic::IRQ0_VECTOR + 0, irq_timer as usize); // PIT
-        set_entry(pic::IRQ0_VECTOR + 1, irq_keyboard as usize); // PS/2 keyboard
-        set_entry(pic::IRQ0_VECTOR + 8, irq_rtc as usize); // RTC (on slave)
+        set_entry(pic::IRQ0_VECTOR + 0, irq_timer as *const () as usize); // PIT
+        set_entry(pic::IRQ0_VECTOR + 1, irq_keyboard as *const () as usize); // PS/2 keyboard
+        set_entry(pic::IRQ0_VECTOR + 8, irq_rtc as *const () as usize); // RTC (on slave)
+        set_entry(pic::IRQ0_VECTOR + 12, irq_mouse as *const () as usize); // PS/2 mouse
 
         let ptr = IdtPointer {
             limit: (IDT_ENTRIES * core::mem::size_of::<IdtEntry>() - 1) as u16,
@@ -168,4 +169,9 @@ extern "x86-interrupt" fn irq_keyboard(_frame: InterruptStackFrame) {
 
 extern "x86-interrupt" fn irq_rtc(_frame: InterruptStackFrame) {
     pic::send_eoi(8);
+}
+
+extern "x86-interrupt" fn irq_mouse(_frame: InterruptStackFrame) {
+    crate::mouse::on_interrupt();
+    pic::send_eoi(12);
 }

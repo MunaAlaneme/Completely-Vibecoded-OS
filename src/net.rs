@@ -96,7 +96,8 @@ pub fn find() -> Option<E1000> {
     let dev = pci::find_by_id(E1000_VENDOR, E1000_82540EM)
         .or_else(|| pci::find_by_class(0x02, 0x00))?; // any ethernet controller
     let cmd = dev.read_u32(0x04);
-    dev.write_u32(0x04, cmd | 0x01 | 0x04 | 0x02); // io + mem + bus master
+    dev.write_u32(0x04, (cmd & !0xFFFF_0000) | 0x01 | 0x04 | 0x02); // io + mem + bus master
+
     let mmio = dev.bar_mem_base(0) as usize;
     unsafe { E1000::init(mmio) }
 }
@@ -136,7 +137,7 @@ impl E1000 {
         reg_write(mmio, RDH, 0);
         reg_write(mmio, RDT, (RX_DESCS - 1) as u32);
         reg_write(mmio, RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC | RCTL_UPE | RCTL_MPE | RCTL_SBP);
-        crate::kprintln!("[e1000] RDBAL={:#x} RDLEN={} RCTL={:#x} RX0addr={:#x}", reg_read(mmio,RDBAL), reg_read(mmio,RDLEN), reg_read(mmio,RCTL), (*rx_ring).0[0].addr as u32);
+
 
         // TX ring.
         let tx_ring = core::ptr::addr_of_mut!(TX_RING);

@@ -25,6 +25,10 @@ mod idt;
 mod pic;
 mod pit;
 mod keyboard;
+mod mouse;
+mod font;
+mod ui;
+mod goose_lang;
 mod pci;
 mod sound;
 mod net;
@@ -69,7 +73,7 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
     kprintln!();
     kprintln!("==================================================");
     kprintln!(" Completely Vibecoded OS  v{}", KERNEL_VERSION);
-    kprintln!(" Rust i386 no_std kernel  |  engine: {}", goose::ENGINE_NAME);
+    kprintln!(" Rust i386 no_std kernel  |  engine: {} v{}", goose::ENGINE_NAME, goose::ENGINE_VERSION);
     kprintln!(" target RAM: {} MB", memory::TARGET_RAM_BYTES / (1024 * 1024));
     kprintln!("==================================================");
     kprintln!("[boot] multiboot magic={:#010x} mbi={:#x}", magic, mbi as usize);
@@ -86,6 +90,7 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
     pit::init(pit::TIMER_HZ);
     kprintln!("[pit] {} Hz timer", pit::TIMER_HZ);
     keyboard::init();
+    mouse::init(goose::render::DEFAULT_W as i32, goose::render::DEFAULT_H as i32);
 
     // ---- Physical memory --------------------------------------------------
     unsafe { memory::init(mbi); }
@@ -132,6 +137,7 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
     // ---- Interrupts on (timer needed for sound + scheduling) --------------
     pic::unmask(0); // timer
     pic::unmask(1); // keyboard
+    pic::unmask(12); // PS/2 mouse
     idt::enable();
     kprintln!("[irq] interrupts enabled");
 
@@ -155,38 +161,85 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
     // ---- Goose renderer ---------------------------------------------------
     let (fb, fb_w, fb_h, fb_pitch) = framebuffer_info(mbi);
     goose::render::init(fb, fb_w, fb_h, fb_pitch);
+    goose_lang::init();
+    kprintln!("[goose-lang] Goose language module linked; dock_width(7)={}", goose_lang::dock_width(7));
     kprintln!("[goose] framebuffer={:#x} {}x{} pitch={}", fb, fb_w, fb_h, fb_pitch);
+    // ---- DPI / resolution from kernel command line (multiboot) + auto ----
+    let cmd = unsafe { multiboot::cmdline(mbi) };
+    let mut dpi = 0.0f32;
+    for tok in cmd.split_whitespace() {
+        if let Some(v) = tok.strip_prefix("dpi=") { dpi = parse_f32(v); }
+        if let Some(res) = tok.strip_prefix("res=") {
+            if let Some((ws, hs)) = res.split_once('x') {
+                let rw = parse_usize(ws); let rh = parse_usize(hs);
+                if rw > 0 && rh > 0 { goose::render::set_resolution(rw, rh); kprintln!("[goose] res= cmdline -> {}x{}", rw, rh); }
+            }
+        }
+        if tok == "dpi=auto" { goose::render::auto_dpi(); }
+    }
+    if dpi > 0.0 { goose::render::set_dpi(dpi); }
+    kprintln!("[goose] dpi={} hw={}x{} render={}x{} pitch={}", goose::render::dpi(), goose::render::fb_width(), goose::render::fb_height(), goose::render::width(), goose::render::height(), goose::render::hw_pitch());
     kprintln!("[boot] ready. ticks={}", pit::ticks());
     kprintln!("==================================================");
 
     // ---- Main loop --------------------------------------------------------
     let mut btn = SpringButton { x: 350, y: 280, w: 140, h: 46, pos: 0, vel: 0, target: 1000 };
     let mut frame: u64 = 0;
+    let mut goose_ui = ui::Ui::new();
+    // ---- 120+ FPS frame pacing -------------------------------------------
+    const TARGET_FPS: u64 = 120;
+    const FRAME_MS: u64 = 1000 / TARGET_FPS; // 8 ms
+    let mut fps_window_start = pit::millis();
+    let mut fps_frames: u64 = 0;
+    let mut prev_ms = pit::millis();
+
+    kprintln!("[goose] target {} fps; resolution {}x{} (resizable)", TARGET_FPS, goose::render::width(), goose::render::height());
     loop {
+        let frame_start = pit::millis();
         btn.update();
 
+        // cached gradient background + liquid-glass + UI (no recompute of static bg)
+        goose::render::draw_background();
         let bb = goose::render::backbuffer();
-        goose::render::fill_gradient(bb);
         let expand = (btn.pos * 6) / 1000;
         let bx = btn.x - expand / 2;
         let by = btn.y - expand / 2;
         let bw = btn.w + expand;
         let bh = btn.h + expand;
         goose::render::draw_glass_rect(bb, bx, by, bw, bh, 238, 0x002563EB);
+        // Goose UI: start menu + macOS-style dock + cursor + tweening
+        let _now_ms = pit::millis();
+        let dt = _now_ms.wrapping_sub(prev_ms).min(100) as u32; prev_ms = _now_ms;
+        ui::update_input(&mut goose_ui);
+        ui::update_anim(&mut goose_ui, dt);
+        ui::render(&goose_ui, bb);
         goose::render::present();
 
-        // keyboard -> serial echo (proves input path); also toggle sound on key
+        // keyboard -> serial echo
         while let Some(c) = goose::input::poll_key_ascii() {
             serial::_print(format_args!("[key] {}", c as char));
             serial::write_str("\n");
         }
 
         frame += 1;
-        if frame == 120 {
-            kprintln!("[goose] 120 frames rendered; ticks={} heap_used={}", pit::ticks(), memory::heap_used());
+        fps_frames += 1;
+
+        // frame pacing to target 120 fps
+        let elapsed = pit::millis().wrapping_sub(frame_start);
+        if elapsed < FRAME_MS {
+            let until = frame_start + FRAME_MS;
+            while pit::millis() < until { core::hint::spin_loop(); }
         }
 
-        for _ in 0..150000 { core::hint::spin_loop(); }
+        // report measured FPS once per second
+        let now = pit::millis();
+        if now.wrapping_sub(fps_window_start) >= 1000 {
+            let secs = now.wrapping_sub(fps_window_start);
+            let last_fps = fps_frames * 1000 / secs.max(1);
+            kprintln!("[goose] {} fps ({} frames/{}ms, total {} frames) ticks={} heap={}", last_fps, fps_frames, secs, frame, pit::ticks(), memory::heap_used());
+            fps_frames = 0;
+            fps_window_start = now;
+        }
     }
 }
 
@@ -194,15 +247,25 @@ fn framebuffer_info(mbi: *const MultibootInfo) -> (usize, usize, usize, usize) {
     unsafe {
         if !mbi.is_null() && ((*mbi).flags & multiboot::FLAG_FB) != 0 && (*mbi).framebuffer_addr != 0 {
             let addr = (*mbi).framebuffer_addr as usize;
-            let w = if (*mbi).framebuffer_width == 0 { goose::render::SCREEN_W } else { (*mbi).framebuffer_width as usize };
-            let h = if (*mbi).framebuffer_height == 0 { goose::render::SCREEN_H } else { (*mbi).framebuffer_height as usize };
+            let w = if (*mbi).framebuffer_width == 0 { goose::render::DEFAULT_W } else { (*mbi).framebuffer_width as usize };
+            let h = if (*mbi).framebuffer_height == 0 { goose::render::DEFAULT_H } else { (*mbi).framebuffer_height as usize };
             let pitch = (*mbi).framebuffer_pitch as usize;
             (addr, w, h, pitch)
         } else {
-            (goose::render::DEFAULT_FB_ADDR, goose::render::SCREEN_W, goose::render::SCREEN_H, goose::render::SCREEN_W * 4)
+            (goose::render::DEFAULT_FB_ADDR, goose::render::DEFAULT_W, goose::render::DEFAULT_H, goose::render::DEFAULT_W * 4)
         }
     }
 }
+
+fn parse_f32(s: &str) -> f32 {
+    let s = s.trim(); if s.is_empty() { return 0.0; }
+    let (int, frac) = match s.split_once('.') { Some((a,b)) => (a,b), None => (s,"") };
+    let i = parse_usize(int) as f32;
+    let mut f = 0.0; let mut scale = 0.1;
+    for ch in frac.bytes() { if ch.is_ascii_digit() { f += (ch - b'0') as f32 * scale; scale *= 0.1; } else { break; } }
+    i + f
+}
+fn parse_usize(s: &str) -> usize { let mut n=0usize; for ch in s.trim().bytes() { if ch.is_ascii_digit() { n = n*10 + (ch-b'0') as usize; } else { break; } } n }
 
 fn network_self_test() {
     match net::find() {
@@ -211,25 +274,21 @@ fn network_self_test() {
                 nic.mmio, nic.mac[0], nic.mac[1], nic.mac[2], nic.mac[3], nic.mac[4], nic.mac[5], nic.link_up() as u8);
             let src_ip = [10, 0, 2, 15];
             let target_ip = [10, 0, 2, 2]; // QEMU slirp gateway
+            // e1000 arms a 1000ms flush timer on RCTL; wait it out first.
+            crate::pit::sleep_ms(1100);
             let mut req = [0u8; 60];
             let len = net::build_arp_request(&mut req, &nic.mac, src_ip, target_ip);
             nic.send(&req[..len]);
             kprintln!("[net] sent ARP request for {}.{}.{}.{}", target_ip[0], target_ip[1], target_ip[2], target_ip[3]);
-            kprintln!("[net] regs TDH={} TDT={} RDH={} RDT={}",
-                unsafe { core::ptr::read_volatile((nic.mmio + 0x3810) as *const u32) },
-                unsafe { core::ptr::read_volatile((nic.mmio + 0x3818) as *const u32) },
-                unsafe { core::ptr::read_volatile((nic.mmio + 0x2810) as *const u32) },
-                unsafe { core::ptr::read_volatile((nic.mmio + 0x2818) as *const u32) });
+
             // poll for reply
             let mut buf = [0u8; 2048];
             let mut spins = 0u32;
             let mut got = false;
             while spins < 5_000_000 {
                 if let Some(n) = nic.poll_recv(&mut buf) {
-                    let et = if n >= 14 { ((buf[12] as u16) << 8) | buf[13] as u16 } else { 0 };
-                    kprintln!("[net] rx {} bytes ethertype={:#06x}", n, et);
                     if net::is_arp_reply(&buf[..n], src_ip) {
-                        let sender = &buf[22..26];
+                        let sender = &buf[28..32];
                         kprintln!("[net] ARP reply from {}.{}.{}.{}! networking works", sender[0], sender[1], sender[2], sender[3]);
                         got = true;
                         break;
@@ -239,12 +298,7 @@ fn network_self_test() {
                 spins += 1;
             }
             if !got {
-                kprintln!("[net] no ARP reply; RDH={} RDT={} RX0.status={} RX0.len={}",
-                    unsafe { core::ptr::read_volatile((nic.mmio + 0x2810) as *const u32) },
-                    unsafe { core::ptr::read_volatile((nic.mmio + 0x2818) as *const u32) },
-                    nic.rx0_status(), nic.rx0_len());
-                nic.dump_rx0();
-                kprintln!("[net] (nic present; e1000 TX/RX path initialized)");
+                kprintln!("[net] no ARP reply; NIC present, e1000 TX/RX initialized");
             }
         }
         None => kprintln!("[net] no e1000/network controller detected"),

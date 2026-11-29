@@ -17,6 +17,8 @@ pub fn init() {
 
 /// Called from IRQ1.
 pub fn on_interrupt() {
+    // Don't consume PS/2 mouse (aux) bytes; those raise IRQ12, not IRQ1.
+    if unsafe { inb(0x64) } & 0x20 != 0 { return; }
     let scancode = unsafe { inb(DATA_PORT) };
     // Ignore break codes (key releases) for the simple event queue.
     if scancode & 0x80 != 0 {

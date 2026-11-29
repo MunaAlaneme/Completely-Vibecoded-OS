@@ -86,6 +86,16 @@ pub unsafe fn for_each_region(mbi: *const MultibootInfo, mut f: impl FnMut(Memor
     }
 }
 
+/// Kernel command line (null-terminated), e.g. "dpi=2 res=1920x1080".
+pub unsafe fn cmdline<'a>(mbi: *const MultibootInfo) -> &'a str {
+    if mbi.is_null() { return ""; }
+    let p = (*mbi).cmdline as *const u8;
+    if p.is_null() { return ""; }
+    let mut len = 0usize;
+    while *p.add(len) != 0 && len < 4096 { len += 1; }
+    core::str::from_utf8(core::slice::from_raw_parts(p, len)).unwrap_or("")
+}
+
 /// Best-effort total usable RAM in bytes.
 pub unsafe fn total_usable_bytes(mbi: *const MultibootInfo) -> u64 {
     let mut total: u64 = 0;

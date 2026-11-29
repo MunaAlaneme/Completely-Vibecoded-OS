@@ -1,0 +1,5 @@
+target/
+build/
+iso/boot/kernel.elf
+*.iso
+gen/*.o

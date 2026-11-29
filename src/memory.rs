@@ -24,7 +24,7 @@ pub const MAX_FRAMES: usize = (MAX_PHYS_MEM / FRAME_SIZE as u64) as usize; // 1,
 pub const BITMAP_BYTES: usize = MAX_FRAMES / 8; // 131,072
 
 /// Kernel heap size carved out of RAM (16 MiB).
-pub const HEAP_SIZE: usize = 16 * 1024 * 1024;
+pub const HEAP_SIZE: usize = 48 * 1024 * 1024; // large heap so arbitrary resolutions fit (backbuffer+gradient)
 
 static mut FRAME_BITMAP: [u8; BITMAP_BYTES] = [0; BITMAP_BYTES];
 static mut TOTAL_USABLE: usize = 0;
@@ -81,7 +81,7 @@ pub unsafe fn init(mbi: *const MultibootInfo) {
     let total_frames = core::cmp::min(MAX_FRAMES, (MEM_TOP + FRAME_SIZE - 1) / FRAME_SIZE);
     TOTAL_FRAMES = total_frames;
 
-    let mut free = |base: usize, len: usize| {
+    let free = |base: usize, len: usize| {
         if len == 0 { return; }
         let start = (base + FRAME_SIZE - 1) / FRAME_SIZE;
         let end = (base + len) / FRAME_SIZE;

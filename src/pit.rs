@@ -4,13 +4,13 @@ use crate::io::{inb, outb};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub const PIT_CH0: u16 = 0x40;
-pub const PIT_CH1: u16 = 0x41;
+#[allow(dead_code)] pub const PIT_CH1: u16 = 0x41;
 pub const PIT_CH2: u16 = 0x42;
 pub const PIT_CMD: u16 = 0x43;
 pub const SPEAKER_PORT: u16 = 0x61;
 pub const PIT_BASE_FREQ: u32 = 1_193_182;
 
-pub const TIMER_HZ: u32 = 100;
+pub const TIMER_HZ: u32 = 1000; // 1 kHz timer for sub-ms frame pacing (120+ fps)
 
 static TICKS: AtomicUsize = AtomicUsize::new(0);
 
