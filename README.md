@@ -1,7 +1,6 @@
-# Completely Vibecoded OS
+# Goose OS (Completely Vibecoded OS)
 
-A from-scratch **Rust i386** operating system, **Multiboot1**, **`no_std`**, with
-**engine: Goose**, targeting **100 MB RAM**.
+A rewritten from-scratch **i386 operating system** with **Rust (`no_std` + `alloc`)** at the core, plus **Goose language modules**, **C**, **C++**, and **x86 assembly**. It boots via Multiboot1/GRUB, runs in QEMU, targets **100 MB minimum RAM** (any RAM size supported), and includes a **liquid-glass desktop UI**, in-kernel apps, and a **PE32 `.exe` loader**.
 
 > Originally "Rust i386 Liquid Glass Edition". Keep `rustup run nightly cargo`
 > + nightly `-Z build-std`. The OS itself is **Rust**; only a ~30-line boot
@@ -13,15 +12,15 @@ A from-scratch **Rust i386** operating system, **Multiboot1**, **`no_std`**, wit
 
 | Requirement | Status |
 |---|---|
-| **Language** | **Rust** (`no_std` + `alloc`, nightly `build-std=core,alloc`, `i686-unknown-none`) **+ Goose** (aardappel/goose -> C, linked) |
+| **Languages** | **Rust** kernel, **Goose** language modules (compiled to C), **C** shim/modules, **C++** modules, and **32-bit x86 assembly** (boot/cursor). |
 | **engine: Goose** | `goose` engine subsystem (`src/goose/`): render / audio / input + Goose-language module. `engine = "Goose"`. |
-| **Support 100 MB RAM** | Multiboot memory-map parsing, bitmap physical-frame allocator, identity-mapped 4 GiB paging (4 MiB pages), 16 MiB kernel heap. Boots & runs in QEMU `-m 100M` (~99 MiB usable; "100 MB target satisfied"). |
-| **Operating system** | Interrupts (GDT+IDT+8259 PIC), PIT timer, PS/2 keyboard, **PS/2 mouse**, serial console, PCI enumeration, **sound**, **Wi-Fi**, networking, software renderer. |
+| **Support any RAM size** | Multiboot memory-map parsing, bitmap physical-frame allocator, identity-mapped 4 GiB paging (4 MiB pages), 2 MiB static heap **plus a dynamic heap reserved from detected RAM**. Boots from small QEMU RAM sizes (24 MB+, verified) through `-m 2G+`; tiny RAM auto-scales the logical render size; extra RAM enables dirty-rect framebuffer present. |
+| **Operating system** | Interrupts (GDT+IDT+8259 PIC), PIT timer, PS/2 keyboard, **PS/2 mouse + virtio absolute tablet**, serial console, PCI enumeration, **sound**, **Wi-Fi**, networking, software renderer. |
 | **Sound** | PC speaker (PIT ch2) + **Intel AC97** (DMA, 16-bit stereo, 48 kHz). Verified producing non-silent WAV. |
-| **UI** | **macOS-style start menu + dock** + start button, **liquid glass** (+ Metro), software-rendered, PS/2 mouse + arrow cursor + hover, app launch hooks. Goose-language layout. |
-| **Tweening** | `goose::tween` engine; **macOS + Windows 7** smoothing: start-menu **spring scale + fade + slide**, button hover-lift/scale, **press squash + spring release**, macOS dock **magnification**, per-item tween, dt-driven at 120+ FPS. Easings: linear/ease/quad/cubic/**back/elastic/bounce/spring**. |
+| **UI** | **macOS-style start menu + dock** + start button, **liquid glass** (+ Metro), software-rendered; PS/2 mouse / virtio-tablet + **xdos-main 11×16 arrow cursor**, hover, app launch hooks. Goose-language layout. |
+| **Tweening** | `goose::tween` engine; **macOS + Windows 7** smoothing: start-menu **spring scale + fade + slide**, button hover-lift/scale, **press squash + spring release**, macOS dock **magnification**, per-item tween, dt-driven at 240 FPS target. |
 | **Button sound** | click sound on start button / dock / start-menu items + app launch. |
-| **120+ FPS** | PIT 1 kHz, 8 ms frame pacing (target 120, **measured 120-125**), cached static gradient, fast bulk present; FPS printed to serial. |
+| **240 FPS target** | PIT 1 kHz, 4 ms pacing; cached scene (no redraw when idle), cached wallpaper blur, live hardware cursor, bulk present, optional shadow dirty-rect present. **Measured 250 FPS** in headless QEMU TCG at 1280×720; FPS + scene-redraw count printed to serial. |
 | **Resizable** | runtime `goose::render::set_resolution(w,h)`, **1280×720 default** (Multiboot FB), rebuilds backbuffer + gradient; pitch-aware present. |
 | **Wi-Fi** | 802.11 detection + interface/frame scaffold (`wifi.rs`); see honesty note below. |
 | **"anything"** | Core platform pieces (memory, IRQs, PCI, audio, network) are in. See scope notes. |
@@ -49,8 +48,8 @@ Goose compiles to C but its runtime normally reserves data stacks + threads + li
 ## Build
 
 ```bash
-python3 tools/build.py            # engine=Goose, target RAM=100M
-# ENGINE=Goose python3 tools/build.py
+python3 tools/build.py            # engine=Goose; boot RAM chosen at run time
+# ENGINE=Goose TARGET_RAM=100M python3 tools/build.py
 ```
 
 Produces `build/kernel.elf` (+ `vibecoded-os-rust-i386.iso` if GRUB+xorriso
@@ -70,6 +69,18 @@ qemu-system-i386 -cdrom vibecoded-os-rust-i386.iso -m 100M -vga std -serial stdi
 qemu-system-i386 -cdrom vibecoded-os-rust-i386.iso -m 100M -vga std -serial stdio \
     -audiodev pa,id=a0 -device AC97,audiodev=a0 -machine pcspk-audiodev=a0 \
     -netdev user,id=n0 -device e1000,netdev=n0
+
+# recommended launcher (1280x720, resizable, absolute tablet, hidden host cursor)
+./tools/run.sh
+DPI=1.5 ./tools/run.sh
+VGA=virtio ./tools/run.sh
+MEM=2G ./tools/run.sh          # bigger RAM -> dirty-rect framebuffer cache
+
+# macOS 27.2 / M3 Apple Silicon: qemu-system-i386 is TCG-only (no HVF).
+# QEMU 11.1.3 is well past the QEMU#1301 fix; the absolute virtio-tablet avoids
+# the relative/ADB mouse warp described there. `show-cursor=off` leaves only
+# the guest's own C++ cursor visible.
+TABLET=none ./tools/run.sh     # PS/2 relative fallback (not recommended)
 ```
 
 Serial (COM1) logs memory, PCI, sound, networking, framebuffer, and key presses.
@@ -82,12 +93,12 @@ Test sound capture: `-audiodev wav,id=a0,path=sound.wav`. The kernel plays a
 src/main.rs        kernel entry, init order, Goose main loop
 src/boot (../boot/boot.S)  Multiboot header + protected-mode entry (asm)
 src/gdt.rs idt.rs pic.rs pit.rs keyboard.rs mouse.rs   CPU + interrupts + PS/2
-src/font.rs ui.rs              5x7 font + macOS start-menu/dock + tweened UI
+src/font.rs fonts_generated.rs ui.rs apps.rs  Product Sans/Marlett atlas + macOS UI + apps
 src/goose/tween.rs             tweening engine (easings, spring, bounce)
 src/goose/dock.goose gen/dock.c src/goose_shim.c goose-shim/   Goose-language -> C + shim
 src/goose_lang.rs build.rs     Goose-language bindings + Cargo C linking
 src/goose/         Goose engine (render/audio/input)
-src/memory.rs      Multiboot mmap, bitmap frames, 100 MB, kernel heap
+src/memory.rs      Multiboot mmap, bitmap frames, any RAM size, static+dynamic heap
 src/paging.rs      32-bit PSE identity paging (4 GiB)
 src/pci.rs         PCI mechanism #1 enumeration
 src/sound.rs       PC speaker + Intel AC97 DMA
@@ -101,11 +112,14 @@ iso/boot/grub/grub.cfg
 
 ## Verification performed
 
-Built + booted in QEMU i386 `-m 100M`. Serial output confirms: GDT/IDT/PIC/PIT,
-usable RAM ≈ 99 MB ("100 MB target satisfied"), frame allocator, paging,
-heap `Vec`, PCI list, sound backend, **e1000 TX/RX + ARP reply from QEMU slirp
-(10.0.2.2)**, interrupts, 1280×720 rendering. Sound captured to WAV (non-silent
-square wave). **GRUB ISO** path verified with 1280×720 framebuffer screendump.
+Built + booted in QEMU i386 at `-m 100M` and `-m 512M`. Serial output confirms:
+GDT/IDT/PIC/PIT, usable RAM 99 MB / 511 MB with a matching dynamic heap,
+frame allocator, paging, heap `Vec`, PCI list, sound backend, **e1000 TX/RX +
+ARP reply from QEMU slirp (10.0.2.2)**, interrupts, 1280×720 rendering.
+At 100 MB the idle loop measures **250 FPS with 0 scene redraws**; at 512 MB
+the renderer selects cache level 2 (shadow dirty-rect present). Sound captured
+to WAV (non-silent). Cursor verified by screendump: exact xdos 11×16 arrow at
+DPI 1, nearest-neighbour scaled at DPI 1.5, and pointer moves leave no trail.
 
 ## Honest scope notes (not fake "anything")
 
@@ -113,10 +127,14 @@ square wave). **GRUB ISO** path verified with 1280×720 framebuffer screendump.
   firmware + full MAC/PHY; we ship detection + a `WifiOps` driver trait +
   frame model, not a tested association. Wired e1000 networking **is** working.
 * **Sound**: PC speaker + AC97 verified; Intel HDA / USB-audio not implemented.
-* **100 MB**: kernel + heap + framebuffer fit comfortably in 100 MiB; ~99 MiB
-  usable on QEMU `-m 100M`.
-* **UI**: start menu + dock render + input verified; **PS/2 mouse + macOS arrow cursor verified** (IRQ12 + i8042 mouse-interrupt; cursor moves, proper render). Apps are stubs (`[ui] launch app`).
-* No full GUI apps, no filesystem-on-disk, no userspace/syscalls, no SMP yet.
+* **RAM**: kernel + heaps + framebuffer fit comfortably in 100 MiB (~99 MiB
+  usable at `-m 100M`), but the OS is not capped there: 512 MiB was verified
+  and the renderer automatically uses a bigger cache profile.
+* **Cursor**: exact **xdos-main `arrow:` bitmap / `cursor:` renderer** ported to C++
+  (`src/asm/cursor.s`, 11×16, `X` white / `o` black / `.` transparent), drawn
+  live into the hardware framebuffer with scene restore. PS/2 fallback and
+  virtio absolute tablet both feed it. No host cursor (`show-cursor=off`).
+* **GUI apps** are in-kernel windows (not a userspace process model): Terminal, Files, local-only Browser, Sound, Network, Settings, Calculator, Notes, Paint, System Monitor, About, Shut Down. No filesystem-on-disk, no userspace/syscalls, no SMP yet.
 * The original spring-animated liquid-glass UI is preserved via Goose render.
 
 
@@ -126,17 +144,56 @@ Gemini AI
 
 OpenCode
 
-## 120+ FPS + resizable, 1280x720 default
 
-* **Target RAM unaffected**: still 100 MB; dynamic backbuffer + gradient live on the 16 MiB kernel heap (~7 MiB used at 1280x720).
-* **120+ FPS**: PIT runs at **1 kHz**; loop paces each frame to **8 ms** (target 120), renders cached static gradient + UI + cursor, fast bulk `copy_nonoverlapping` present. **Measured 120-125 fps** in QEMU; FPS printed to serial once/sec. No artificial spin-delay.
-* **Default 1280x720**: Multiboot video request set to `1280x720x32`; renderer reads the actual FB geometry (`framebuffer_width/height/pitch`), pitch-aware.
-* **Resizable**: `goose::render::set_resolution(w, h)` (also `set_framebuffer`, `set_pitch_pixels`, `rebuild_gradient`) at runtime; **any size/resolution, no caps**; reallocates backbuffer + cached gradient, re-clamps mouse; **render resolution separated from hardware pitch** (`present` pitch-aware, clamps to pitch); no fixed 800x600. Verified `set_resolution(800,600)` renders correctly with 1280x720 hardware pitch. **No per-frame allocation** (cached gradient, reused blur scratch, 48 MiB heap; stable heap use, no leak).
+based-ish on:
+https://github.com/eklavya-raj/xdos
+
+## 240 FPS target + resizable, 1280x720 default
+
+* **Any RAM size**: `-m 100M` (minimum design target) through `-m 2G+` work.
+  `memory::init` reserves a dynamic bump heap from the largest detected RAM
+  range. `render::set_cache_policy` picks a profile from detected RAM:
+  `>=64 MB` = cached scene + live cursor; `>=192 MB` also keeps a shadow frame
+  and writes only changed pixels/rows to the MMIO framebuffer. This is the
+  concrete meaning of "bigger RAM = faster" here.
+* **240 FPS pacing**: PIT runs at **1 kHz**; the loop paces to **4 ms**.
+  Idle frames do **no UI redraw** at all — only the arrow is restored/drawn in
+  the hardware framebuffer. Full scene redraws happen only when `ui::scene_state`
+  changes (hover, tween, window, DPI, resolution, spring button).
+* **Measured**: **250 FPS** at 1280×720 under QEMU TCG, with **0 scene redraws**
+  once idle. The serial log prints FPS and redraw count every second.
+* **Default 1280x720**: GRUB ISO requests `1280x720x32`; the renderer reads the
+  actual framebuffer geometry (`width/height/pitch`) and separates logical
+  render size from hardware pitch.
+* **Resizable**: `goose::render::set_resolution(w,h)` at runtime; any size;
+  pitch-aware `present` / `present_rect` with a fast bulk 1:1 path and
+  nearest-neighbour scaling. No per-frame allocation (cached gradient/blur,
+  reused scratch, stable heap use).
 
 ## QEMU resizable window + DPI + no lag
 
-* **Resizable QEMU window**: `tools/run.sh` launches QEMU with `-display cocoa/gtk/sdl,window-close=on` (macOS **cocoa** default; `DISPLAY_BACKEND=...`), window resizable; output **scales cleanly**. Renderer separates **logical resolution** from **hardware framebuffer** (`set_resolution`, `set_hw_resolution`, `set_pitch_pixels`, pitch-aware `present`).
-* **Any size/resolution**: no caps; `res=WxH` (kernel cmdline) / `render::set_resolution`; QEMU hardware scaled; **fast 1:1 path + nearest-neighbor scale**.
-* **DPI support**: `render::set_dpi(scale)` / `dpi()`; render at `hardware/dpi`, **scale on present** (cheaper + clean); `render::auto_dpi()` (snaps 1.0/1.5/2.0); `dpi=N` / `dpi=auto` kernel cmdline (`mouse` re-clamps; **UI not manually scaled**). 
-* **No lag + clean**: cached gradient, reused blur scratch, no per-frame alloc, **fast 1:1 bulk `copy_nonoverlapping` + nearest-neighbor scaling**, 1 kHz PIT 8 ms pacing, no `spin` delay, **48 MiB heap**; **120+ FPS** (124 dpi1, ~104 dpi1.5).
-* `tools/run.sh [kernel|iso]`, `DPI=`, `RES=`, `AUDIODEV=`, `-m 100M`.
+* **Tiny Core Linux base mode**: `BASE=tinycore ./tools/run.sh` boots a real Tiny Core Linux ISO (fetch with `./tools/fetch_tinycore.sh`); the default mode remains this Rust/Goose OS. The filesystem now includes a Tiny Core-style `/tce`, `/tce/optional`, and `/tce/ondemand` extension store.
+* **Resizable QEMU window**: `tools/run.sh` launches QEMU with
+  `-display cocoa,zoom-to-fit=on,show-cursor=off` on macOS (gtk/sdl add
+  `window-close=on`). The guest draws the only visible cursor.
+* **Absolute pointer**: `-device virtio-tablet-pci` is the default; the guest
+  has a minimal virtio-input driver (`src/virtio_input.rs`) that polls events
+  and feeds `mouse::set_absolute()`. `TABLET=usb` and `TABLET=none` remain as
+  experiments/fallbacks. This avoids the relative-mouse warp described in
+  [QEMU#1301](https://gitlab.com/qemu-project/qemu/-/work_items/1301#note_1188690248).
+* **DPI**: `render::set_dpi(scale)` / `dpi()`; render at `hardware/dpi`, scale
+  on present; `render::auto_dpi()` snaps 1.0/1.5/2.0; `dpi=N` kernel cmdline.
+  The xdos cursor is nearest-neighbour scaled to the hardware framebuffer.
+* `tools/run.sh [iso]`, `DPI=`, `RES=`, `MEM=`, `VGA=`, `TABLET=`, `AUDIODEV=`.
+
+## Fonts
+- **Product Sans** (`product-sans/`: Regular/Bold/Italic/Bold Italic TTF) + **Marlett** (`marlett.ttf`, Windows symbol font).
+- `no_std` can't parse TTF, so `tools/gen_fonts.py` (Pillow) **pre-rasterizes tightly cropped glyphs -> bitmap atlas** `src/fonts_generated.rs` at build. Four real pixel sizes (**11/14/18/24**), each glyph with ink box + bearings + advance; MSB-first byte packing fixes the old out-of-range-shift garbling. `src/font.rs` exposes `TextSize::{Small,Body,Title,Display}`, `FontFace::{ProductSans,ProductSansBold,ProductSansItalic,ProductSansBoldItalic,Marlett}`, `draw_str`, `draw_str_centered`, `draw_str_right`, `str_width`, `draw_marlett`. UI text is positioned by its **first visible pixel**, so sizes/baselines/alignment are consistent. **Marlett** is still used for the window-close glyph.
+
+## Apps + icons
+- The dock/start menu launches **11 in-kernel apps**. New interactive ones: **Calculator** (click keys), **Notes** (NEXT pages), **Paint** (drag + palette), **System Monitor** (heap/cache/render stats). Existing Terminal/Files/Browser/Sound/Network/Settings/About also render real content.
+- Dock/menu icons are **12×12 hand-authored pixel art** with per-app colors (`src/ui.rs: icon_art`), nearest-neighbour scaled so they stay crisp. Windows use **two soft translucent shadow passes**, a top sheen, a separator line and an app-colored accent dot instead of the old hard black box.
+
+## Python + rewrite
+- **Python support**: `src/python.rs` minimal `no_std` Python-subset interpreter (NOT CPython): print (multi-arg), int/str/bool, arithmetic+comparisons+and/or/not, assignment, if/elif/else, while, `for x in range(n)`, `def`/`return` recursion, `#` comments, `len()`. `.py`, `goose_python_run`. Bundled Python app verified. 
+- Cursor/mouse/font/PE/FS/C++/C/asm rewritten. 

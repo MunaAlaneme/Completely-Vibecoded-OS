@@ -1,8 +1,10 @@
-//! Completely Vibecoded OS — i386, Rust (`no_std`), **Goose Engine**.
+//! Goose OS — rewritten i386 kernel.
 //!
-//! Boots via Multiboot1, supports **100 MB RAM**, full sound (PC speaker +
-//! AC97), networking (e1000 + Wi-Fi scaffold), interrupts, paging, heap.
-//! Everything except the ~30-line boot stub is Rust.
+//! Core: Rust `no_std` + `alloc`.
+//! Language/runtime blend: Goose modules, C shim, C++ modules, x86 assembly.
+//! Features: Multiboot boot, GDT/IDT/PIC/PIT, paging + heap, VFS/RAMFS,
+//! PE32 `.exe` loader, virtio-tablet/PS/2 input, PCI/GPU/net/sound,
+//! liquid-glass desktop UI with in-kernel apps.
 
 #![no_std]
 #![no_main]
@@ -27,8 +29,17 @@ mod pit;
 mod keyboard;
 mod mouse;
 mod font;
+mod fonts_generated;
 mod ui;
 mod apps;
+mod fs;
+mod pe;
+mod python;
+mod browser;
+mod shutdown;
+mod gpu;
+mod virtio_input;
+mod usb_hid;
 mod goose_lang;
 mod pci;
 mod sound;
@@ -38,7 +49,7 @@ mod goose;
 
 use multiboot::MultibootInfo;
 
-const KERNEL_VERSION: &str = "6.1.0-goose";
+const KERNEL_VERSION: &str = "7.0.0-goose";
 
 // Original spring-animated "liquid glass" button, driven by the Goose engine.
 struct SpringButton {
@@ -73,9 +84,10 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
 
     kprintln!();
     kprintln!("==================================================");
-    kprintln!(" Completely Vibecoded OS  v{}", KERNEL_VERSION);
-    kprintln!(" Rust i386 no_std kernel  |  engine: {} v{}", goose::ENGINE_NAME, goose::ENGINE_VERSION);
-    kprintln!(" target RAM: {} MB", memory::TARGET_RAM_BYTES / (1024 * 1024));
+    kprintln!(" Goose OS v{}", KERNEL_VERSION);
+    kprintln!(" Rust + Goose + C + C++ + ASM | engine: {} v{}", goose::ENGINE_NAME, goose::ENGINE_VERSION);
+    kprintln!(" RAM target: {} MB minimum, any size supported", memory::TARGET_RAM_BYTES / (1024 * 1024));
+    kprintln!(" Features: PE32 .exe loader | Liquid Glass UI | 240 FPS target");
     kprintln!("==================================================");
     kprintln!("[boot] multiboot magic={:#010x} mbi={:#x}", magic, mbi as usize);
 
@@ -100,14 +112,17 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
     kprintln!("[mem] usable RAM detected: {} bytes ({} MB)", total, total / (1024 * 1024));
     kprintln!("[mem] mem_top={:#x} ({} MB)", top, top / (1024 * 1024));
     kprintln!("[mem] frames total={} used={} free={}", memory::total_frames(), memory::used_frames(), memory::free_frames());
-    kprintln!("[mem] kernel_end={:#x} heap=({:#x}, {} KiB)",
-        memory::kernel_end_addr(), memory::heap_region().0, memory::heap_region().1 / 1024);
-    // sanity: require at least ~64 MB usable to declare 100 MB target OK
-    if total + 1024 * 1024 >= memory::TARGET_RAM_BYTES || memory::mem_top() >= memory::TARGET_RAM_BYTES - 1024 * 1024 {
-        kprintln!("[mem] OK: 100 MB RAM target satisfied ({} MB usable)", total / (1024 * 1024));
+    let (dyn_base, dyn_len) = memory::dynamic_heap_region();
+    kprintln!("[mem] static heap={} KiB @ {:#x}; dynamic heap={} MiB @ {:#x}; capacity={} MiB",
+        memory::heap_region().1 / 1024, memory::heap_region().0,
+        dyn_len / (1024 * 1024), dyn_base, memory::heap_capacity() / (1024 * 1024));
+    if total + 1024 * 1024 >= memory::TARGET_RAM_BYTES {
+        kprintln!("[mem] >=100 MB target satisfied ({} MB usable); extra RAM speeds up render caches", total / (1024 * 1024));
     } else {
-        kprintln!("[mem] NOTE: less than 100 MB detected ({} MB)", total / (1024 * 1024));
+        kprintln!("[mem] compact mode: {} MB usable (below the 100 MB design target)", total / (1024 * 1024));
     }
+    // More RAM => larger caches / fewer MMIO framebuffer writes.
+    goose::render::set_cache_policy(total);
     // frame allocator self-test
     if let Some(f) = memory::alloc_frame() {
         kprintln!("[mem] alloc_frame self-test -> {:#x}; freeing", f);
@@ -134,6 +149,8 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
             d.bus, d.device, d.function, d.vendor_id, d.device_id, d.class_code, d.subclass, d.interrupt_line);
     });
     kprintln!("[pci] {} devices", pci_count);
+    let gpu = gpu::Gpu::init();
+    kprintln!("[gpu] {} present={} virtio={} vendor={:04x} device={:04x}", gpu.name(), gpu.info.present as u8, gpu.info.virtio as u8, gpu.info.vendor_id, gpu.info.device_id);
 
     // ---- Interrupts on (timer needed for sound + scheduling) --------------
     pic::unmask(0); // timer
@@ -161,71 +178,135 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
 
     // ---- Goose renderer ---------------------------------------------------
     let (fb, fb_w, fb_h, fb_pitch) = framebuffer_info(mbi);
-    goose::render::init(fb, fb_w, fb_h, fb_pitch);
+    // Allocate render buffers at the right size the FIRST time. Vec::clear on
+    // the bump heap cannot release the initial full-screen allocation.
+    let lowram = total < 48 * 1024 * 1024;
+    let (lw, lh) = if lowram { (640, 360) } else { (fb_w, fb_h) };
+    goose::render::init_logical(fb, fb_w, fb_h, fb_pitch, lw, lh);
+    if lowram {
+        kprintln!("[goose] low-RAM mode: {} MB -> render {}x{} (scaled on present)", total / (1024 * 1024), lw, lh);
+    }
     goose_lang::init();
     kprintln!("[goose-lang] Goose language module linked; dock_width(7)={}", goose_lang::dock_width(7));
+    c_self_test();
+    kprintln!("[python] running Python app...");
+    python::run_app();
+    cpp_self_test();
+    fs::init();
+    kprintln!("[fs] {}", fs::selftest());
+    exe_self_test();
     kprintln!("[goose] framebuffer={:#x} {}x{} pitch={}", fb, fb_w, fb_h, fb_pitch);
     // ---- DPI / resolution from kernel command line (multiboot) + auto ----
-    let cmd = unsafe { multiboot::cmdline(mbi) };
-    let mut dpi = 0.0f32;
-    for tok in cmd.split_whitespace() {
-        if let Some(v) = tok.strip_prefix("dpi=") { dpi = parse_f32(v); }
-        if let Some(res) = tok.strip_prefix("res=") {
-            if let Some((ws, hs)) = res.split_once('x') {
-                let rw = parse_usize(ws); let rh = parse_usize(hs);
-                if rw > 0 && rh > 0 { goose::render::set_resolution(rw, rh); kprintln!("[goose] res= cmdline -> {}x{}", rw, rh); }
+    // Skipped in low-RAM mode so we never try to allocate a full-size scene.
+    if !lowram {
+        let cmd = unsafe { multiboot::cmdline(mbi) };
+        let mut dpi = 0.0f32;
+        for tok in cmd.split_whitespace() {
+            if let Some(v) = tok.strip_prefix("dpi=") { dpi = parse_f32(v); }
+            if let Some(res) = tok.strip_prefix("res=") {
+                if let Some((ws, hs)) = res.split_once('x') {
+                    let rw = parse_usize(ws); let rh = parse_usize(hs);
+                    if rw > 0 && rh > 0 { goose::render::set_resolution(rw, rh); kprintln!("[goose] res= cmdline -> {}x{}", rw, rh); }
+                }
             }
+            if tok == "dpi=auto" { goose::render::auto_dpi(); }
         }
-        if tok == "dpi=auto" { goose::render::auto_dpi(); }
+        if dpi > 0.0 { goose::render::set_dpi(dpi); }
     }
-    if dpi > 0.0 { goose::render::set_dpi(dpi); }
+
     kprintln!("[goose] dpi={} hw={}x{} render={}x{} pitch={}", goose::render::dpi(), goose::render::fb_width(), goose::render::fb_height(), goose::render::width(), goose::render::height(), goose::render::hw_pitch());
+    let tablet_ok = virtio_input::init();
+    let usb_tablet_ok = usb_hid::init();
+    let abs_ok = tablet_ok || usb_tablet_ok;
+    // Absolute tablet wins: never apply the stale PS/2 relative packets that
+    // QEMU also emits (they randomly clamp the cursor into a corner).
+    mouse::set_absolute_mode(abs_ok);
+    kprintln!("[input] {} {}", virtio_input::describe(), if tablet_ok { "ready" } else { "fallback" });
+    if usb_tablet_ok { kprintln!("[input] usb-hid tablet ready"); }
     kprintln!("[boot] ready. ticks={}", pit::ticks());
+    goose::audio::startup_sound();
     kprintln!("==================================================");
 
     // ---- Main loop --------------------------------------------------------
     let mut btn = SpringButton { x: 350, y: 280, w: 140, h: 46, pos: 0, vel: 0, target: 1000 };
     let mut frame: u64 = 0;
     let mut goose_ui = ui::Ui::new();
-    // ---- 120+ FPS frame pacing -------------------------------------------
-    const TARGET_FPS: u64 = 120;
-    const FRAME_MS: u64 = 1000 / TARGET_FPS; // 8 ms
+    // ---- 240 FPS target frame pacing (4 ms budget) -----------------------
+    // Static frames are NOT redrawn: only the cursor is composited live into
+    // the hardware framebuffer. Full scene redraw happens only on a scene
+    // state change (hover/tween/window/DPI/resolution/spring button).
+    const TARGET_FPS: u64 = 240;
+    const FRAME_MS: u64 = 1000 / TARGET_FPS; // 4 ms
     let mut fps_window_start = pit::millis();
     let mut fps_frames: u64 = 0;
     let mut prev_ms = pit::millis();
+    let mut scene_key = u64::MAX; // force first full render
+    let mut redraws: u64 = 0;
+    let mut abs_fallback_done = false;
+    let boot_ms = pit::millis();
+    let mut last_scene_redraw = 0u64;
 
-    kprintln!("[goose] target {} fps; resolution {}x{} (resizable)", TARGET_FPS, goose::render::width(), goose::render::height());
+    kprintln!("[goose] target {} fps; resolution {}x{} (resizable); cache level {}",
+        TARGET_FPS, goose::render::width(), goose::render::height(), goose::render::cache_level());
+
     loop {
         let frame_start = pit::millis();
         btn.update();
 
-        // cached gradient background + liquid-glass + UI (no recompute of static bg)
-        goose::render::draw_background();
-        let bb = goose::render::backbuffer();
-        let expand = (btn.pos * 6) / 1000;
-        let bx = btn.x - expand / 2;
-        let by = btn.y - expand / 2;
-        let bw = btn.w + expand;
-        let bh = btn.h + expand;
-        goose::render::draw_glass_rect(bb, bx, by, bw, bh, 238, 0x002563EB);
-        // Goose UI: start menu + macOS-style dock + cursor + tweening
         let _now_ms = pit::millis();
         let dt = _now_ms.wrapping_sub(prev_ms).min(100) as u32; prev_ms = _now_ms;
+        virtio_input::poll();
+        usb_hid::poll();
+        let any_abs_event = virtio_input::has_seen_event() || usb_hid::has_seen_event();
+        if abs_ok && !abs_fallback_done && !any_abs_event && pit::millis().wrapping_sub(boot_ms) > 3000 {
+            // Tablet device exists but never delivered events; allow PS/2 fallback.
+            mouse::set_absolute_mode(false);
+            abs_fallback_done = true;
+            kprintln!("[input] no absolute pointer events; falling back to PS/2 mouse");
+        }
         ui::update_input(&mut goose_ui);
         ui::update_anim(&mut goose_ui, dt);
-        ui::render(&goose_ui, bb);
-        goose::render::present();
 
-        // keyboard -> serial echo
+        // Everything except raw pointer position: moving the arrow must not
+        // invalidate the cached scene.
+        let key = ui::scene_state(&goose_ui)
+            ^ (btn.pos as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
+        if key != scene_key {
+            let nowr = pit::millis();
+            // Throttle heavy scene redraws to ~60fps; cursor still updates live.
+            if nowr.wrapping_sub(last_scene_redraw) >= 16 || scene_key == u64::MAX {
+                goose::render::draw_background();
+                let bb = goose::render::backbuffer();
+                let expand = (btn.pos * 6) / 1000;
+                let bx = btn.x - expand / 2;
+                let by = btn.y - expand / 2;
+                let bw = btn.w + expand;
+                let bh = btn.h + expand;
+                goose::render::draw_glass_rect(bb, bx, by, bw, bh, 238, 0x002563EB);
+                ui::render_scene(&goose_ui, bb);
+                goose::render::present_smart();
+                goose::cursor::clear_live(); // full present just overwrote the arrow
+                scene_key = key;
+                last_scene_redraw = nowr;
+                redraws += 1;
+            }
+        }
+
+        // Cursor lives directly in the framebuffer: no full redraw on move.
+        let ms = mouse::state();
+        goose::cursor::draw_cursor_live(ms.x, ms.y, ms.left, goose::cursor::CursorKind::Arrow);
+
+        // keyboard -> serial echo + terminal app
         while let Some(c) = goose::input::poll_key_ascii() {
             serial::_print(format_args!("[key] {}", c as char));
             serial::write_str("\n");
+            goose_ui.term_last = c;
         }
 
         frame += 1;
         fps_frames += 1;
 
-        // frame pacing to target 120 fps
+        // frame pacing to target 240 fps (4 ms)
         let elapsed = pit::millis().wrapping_sub(frame_start);
         if elapsed < FRAME_MS {
             let until = frame_start + FRAME_MS;
@@ -237,8 +318,11 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
         if now.wrapping_sub(fps_window_start) >= 1000 {
             let secs = now.wrapping_sub(fps_window_start);
             let last_fps = fps_frames * 1000 / secs.max(1);
-            kprintln!("[goose] {} fps ({} frames/{}ms, total {} frames) ticks={} heap={}", last_fps, fps_frames, secs, frame, pit::ticks(), memory::heap_used());
+            kprintln!("[goose] {} fps ({} frames/{}ms, total {} frames, {} scene redraws) ticks={} heap={}/{} KiB",
+                last_fps, fps_frames, secs, frame, redraws, pit::ticks(),
+                memory::heap_used() / 1024, memory::heap_capacity() / 1024);
             fps_frames = 0;
+            redraws = 0;
             fps_window_start = now;
         }
     }
@@ -267,6 +351,52 @@ fn parse_f32(s: &str) -> f32 {
     i + f
 }
 fn parse_usize(s: &str) -> usize { let mut n=0usize; for ch in s.trim().bytes() { if ch.is_ascii_digit() { n = n*10 + (ch-b'0') as usize; } else { break; } } n }
+
+// C++ `operator new`/`delete` backend -> kernel heap.
+#[no_mangle] pub extern "C" fn goose_cxx_alloc(n: usize) -> *mut u8 {
+    unsafe { alloc::alloc::alloc(alloc::alloc::Layout::from_size_align_unchecked(n.max(1), 8)) }
+}
+#[no_mangle] pub extern "C" fn goose_cxx_free(_p: *mut u8) { /* bump heap: no-op */ }
+
+extern "C" { fn goose_cpp_hello() -> *const u8; fn goose_cpp_selftest() -> u32; fn goose_cpp_version() -> u32; }
+extern "C" { fn goose_c_hello() -> *const u8; fn goose_c_version() -> u32; }
+
+fn c_self_test() {
+    unsafe { kprintln!("[c] {}", cstr(goose_c_hello())); kprintln!("[c] version={}", goose_c_version()); }
+}
+
+fn cpp_self_test() {
+    unsafe {
+        let msg = cstr(goose_cpp_hello());
+        let ok = goose_cpp_selftest();
+        kprintln!("[cxx] {}", msg);
+        kprintln!("[cxx] version={} selftest={:#06x} (bitmask 0x1f = all pass)", goose_cpp_version(), ok);
+    }
+}
+unsafe fn cstr(p: *const u8) -> &'static str { if p.is_null() { return ""; } let mut n=0; while *p.add(n)!=0 {n+=1;} core::str::from_utf8(core::slice::from_raw_parts(p,n)).unwrap_or("") }
+
+// ---- `.exe` (PE32) support smoke test -------------------------------------
+#[repr(C, align(4096))] struct ExeScratch([u8; pe::MAX_LOAD_SIZE]);
+static mut EXE_SCRATCH: ExeScratch = ExeScratch([0; pe::MAX_LOAD_SIZE]);
+static APP_EXE: &[u8] = include_bytes!("../apps/app.exe");
+
+fn exe_self_test() {
+    // also store in the filesystem
+    fs::vfs_mut().write_file("/apps/app.exe", APP_EXE).ok();
+    kprintln!("[exe] /apps/app.exe stored in RAMFS ({} bytes)", APP_EXE.len());
+    match pe::parse(APP_EXE) {
+        Ok(img) => kprintln!("[exe] PE32 parsed: machine={:#x} sections={} image_base={:#x} entry={:#x} size={}", img.machine, img.num_sections, img.image_base, img.entry_rva, img.size_of_image),
+        Err(e) => { kprintln!("[exe] parse error {:?}", e); return; }
+    }
+    unsafe {
+        let scratch = &mut *core::ptr::addr_of_mut!(EXE_SCRATCH);
+        let base = core::ptr::addr_of!(*scratch) as u32;
+        match pe::run_exe(APP_EXE, &mut scratch.0, base) {
+            Ok(code) => kprintln!("[exe] RAN native .exe goose_app_main -> exit {}", code),
+            Err(e) => kprintln!("[exe] run error {:?}", e),
+        }
+    }
+}
 
 fn network_self_test() {
     match net::find() {

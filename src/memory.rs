@@ -1,9 +1,10 @@
-//! Physical memory manager for up to `MAX_PHYS_MEM` of RAM + kernel heap.
+//! Physical memory manager for **any RAM size** (up to `MAX_PHYS_MEM`) + heap.
 //!
-//! Target: **100 MB RAM**. We read the Multiboot memory map, size a bitmap
-//! frame allocator from actual usable memory, reserve the kernel + heap, and
-//! (see `paging`) identity-map the whole address space. The kernel heap is a
-//! simple growing bump allocator backed by a reserved `.bss` region.
+//! 100 MB is only the *minimum design target*. We read the Multiboot memory
+//! map, size a bitmap frame allocator from actual usable memory, reserve the
+//! kernel + static heap, then reserve an **additional dynamic heap region** in
+//! the largest usable RAM range. More RAM => more heap => bigger render caches
+//! => fewer full-frame redraws (see `goose::render::set_cache_policy`).
 
 #![allow(dead_code)]
 
@@ -15,22 +16,31 @@ pub const FRAME_SIZE: usize = PAGE_SIZE;
 /// Physical addresses below this are reserved (BIOS, IVT, kernel loaded @1MB).
 pub const RESERVED_LOW: usize = 0x100000; // 1 MiB
 
-/// Memory target: 100 MiB RAM.
+/// Minimum design target: 100 MiB RAM. The kernel runs with more or less.
 pub const TARGET_RAM_BYTES: usize = 100 * 1024 * 1024;
+
+/// Cap for the extra dynamic heap (identity paging maps at most 4 GiB).
+/// The framebuffer/PCI MMIO hole starts much higher; we stop below it.
+pub const MAX_DYN_HEAP_BYTES: usize = 2 * 1024 * 1024 * 1024;
+pub const DYN_HEAP_LIMIT_ADDR: usize = 0xF000_0000;
 
 /// Maximum physical memory we track in the frame bitmap (4 GiB).
 pub const MAX_PHYS_MEM: u64 = 4 * 1024 * 1024 * 1024;
 pub const MAX_FRAMES: usize = (MAX_PHYS_MEM / FRAME_SIZE as u64) as usize; // 1,048,576
 pub const BITMAP_BYTES: usize = MAX_FRAMES / 8; // 131,072
 
-/// Kernel heap size carved out of RAM (16 MiB).
-pub const HEAP_SIZE: usize = 48 * 1024 * 1024; // large heap so arbitrary resolutions fit (backbuffer+gradient)
+/// Small static .bss heap (boots even with tiny RAM). The rest comes from the
+/// dynamic heap reserved out of detected RAM in `init()`.
+pub const HEAP_SIZE: usize = 2 * 1024 * 1024;
 
 static mut FRAME_BITMAP: [u8; BITMAP_BYTES] = [0; BITMAP_BYTES];
 static mut TOTAL_USABLE: usize = 0;
 static mut TOTAL_FRAMES: usize = 0;
 static mut USED_FRAMES: usize = 0;
 static mut MEM_TOP: usize = 0;
+/// Extra bump-heap carved from detected RAM (identity-mapped, no page alloc).
+static mut DYN_HEAP_BASE: usize = 0;
+static mut DYN_HEAP_LEN: usize = 0;
 
 // Kernel heap region.
 #[repr(align(16))]
@@ -53,6 +63,9 @@ fn heap_start() -> usize {
 
 #[inline]
 fn frame_index(addr: usize) -> usize { addr / FRAME_SIZE }
+
+#[inline]
+fn align_up(v: usize, align: usize) -> usize { (v + align - 1) & !(align - 1) }
 
 fn bitmap_set(frame: usize) {
     if frame >= MAX_FRAMES { return; }
@@ -89,29 +102,63 @@ pub unsafe fn init(mbi: *const MultibootInfo) {
         while f < end && f < MAX_FRAMES { bitmap_clear(f); f += 1; }
     };
 
+    // Pick the largest available physical range above the kernel for the
+    // dynamic heap. More RAM here means larger render caches / fewer redraws.
+    let reserved_end = kernel_end().max(heap_start() + HEAP_SIZE);
+    let dyn_start_min = align_up(reserved_end, FRAME_SIZE).max(RESERVED_LOW);
+    let mut dyn_best_base = 0usize;
+    let mut dyn_best_len = 0usize;
+    let mut consider = |base: usize, len: usize| {
+        if len == 0 { return; }
+        let raw_end = base.saturating_add(len).min(DYN_HEAP_LIMIT_ADDR);
+        let b = base.max(dyn_start_min);
+        if raw_end <= b { return; }
+        let run = ((raw_end - b) / FRAME_SIZE) * FRAME_SIZE;
+        if run > dyn_best_len { dyn_best_base = b; dyn_best_len = run; }
+    };
+
     if !mbi.is_null() && ((*mbi).flags & multiboot::FLAG_MMAP) != 0 {
         multiboot::for_each_region(mbi, |r| {
             if r.kind == MMAP_AVAILABLE {
-                free(r.base as usize, r.length as usize);
+                let base = r.base as usize;
+                let len = r.length as usize;
+                free(base, len);
+                consider(base, len);
             }
         });
     } else if !mbi.is_null() && ((*mbi).flags & multiboot::FLAG_MEM) != 0 {
         // Fallback: assume usable RAM is [1MB .. 1MB + mem_upper*1KB].
         let upper = (*mbi).mem_upper as usize * 1024;
         free(RESERVED_LOW, upper);
+        consider(RESERVED_LOW, upper);
     } else {
         // Last resort: assume TARGET_RAM_BYTES usable above 1MB.
-        free(RESERVED_LOW, TARGET_RAM_BYTES.saturating_sub(RESERVED_LOW));
+        let len = TARGET_RAM_BYTES.saturating_sub(RESERVED_LOW);
+        free(RESERVED_LOW, len);
+        consider(RESERVED_LOW, len);
     }
 
     // Re-reserve low 1 MiB.
     let low_frames = RESERVED_LOW / FRAME_SIZE;
     for f in 0..low_frames { bitmap_set(f); }
 
-    // Re-reserve kernel image + kernel heap.
-    let reserved_end = kernel_end().max(heap_start() + HEAP_SIZE);
+    // Re-reserve kernel image + static heap.
     let reserved_frames = (reserved_end + FRAME_SIZE - 1) / FRAME_SIZE;
     for f in 0..reserved_frames { bitmap_set(f); }
+
+    // Reserve the dynamic heap region (page-aligned, frame-backed, identity
+    // mapped). It is available to `alloc` only after this point.
+    if dyn_best_len >= FRAME_SIZE {
+        let len = dyn_best_len.min(MAX_DYN_HEAP_BYTES) / FRAME_SIZE * FRAME_SIZE;
+        let base = align_up(dyn_best_base, FRAME_SIZE);
+        let start_f = frame_index(base);
+        let end_f = start_f + len / FRAME_SIZE;
+        if end_f <= MAX_FRAMES {
+            for f in start_f..end_f { bitmap_set(f); }
+            DYN_HEAP_BASE = base;
+            DYN_HEAP_LEN = len;
+        }
+    }
 
     // Count used.
     let mut used = 0usize;
@@ -126,6 +173,8 @@ pub fn used_frames() -> usize { unsafe { USED_FRAMES } }
 pub fn free_frames() -> usize { total_frames().saturating_sub(unsafe { USED_FRAMES }) }
 pub fn kernel_end_addr() -> usize { kernel_end() }
 pub fn heap_region() -> (usize, usize) { (heap_start(), HEAP_SIZE) }
+pub fn dynamic_heap_region() -> (usize, usize) { unsafe { (DYN_HEAP_BASE, DYN_HEAP_LEN) } }
+pub fn heap_capacity() -> usize { HEAP_SIZE + unsafe { DYN_HEAP_LEN } }
 
 /// Allocate a single physical 4 KiB frame. Returns physical address.
 pub fn alloc_frame() -> Option<usize> {
@@ -183,28 +232,45 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub struct KernelAllocator {
-    offset: AtomicUsize,
+    offset: AtomicUsize,       // static .bss heap
+    dyn_offset: AtomicUsize,   // extra RAM region
 }
 
 impl KernelAllocator {
-    pub const fn new() -> Self { KernelAllocator { offset: AtomicUsize::new(0) } }
-    pub fn used(&self) -> usize { self.offset.load(Ordering::Relaxed) }
+    pub const fn new() -> Self { KernelAllocator { offset: AtomicUsize::new(0), dyn_offset: AtomicUsize::new(0) } }
+    pub fn used(&self) -> usize { self.offset.load(Ordering::Relaxed) + self.dyn_offset.load(Ordering::Relaxed) }
 }
 
 unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let align = layout.align().max(1);
         let size = layout.size();
+
+        // 1) static .bss heap (available immediately)
         let base = heap_start();
-        let cap = HEAP_SIZE;
-        // Atomically bump.
         loop {
             let cur = self.offset.load(Ordering::Relaxed);
             let start = (cur + align - 1) & !(align - 1);
             let end = match start.checked_add(size) { Some(e) => e, None => return core::ptr::null_mut() };
-            if end > cap { return core::ptr::null_mut(); }
-            if self.offset.compare_exchange(cur, end, Ordering::SeqCst, Ordering::Relaxed).is_ok() {
-                return (base + start) as *mut u8;
+            if end <= HEAP_SIZE {
+                if self.offset.compare_exchange(cur, end, Ordering::SeqCst, Ordering::Relaxed).is_ok() {
+                    return (base + start) as *mut u8;
+                }
+                continue;
+            }
+            break;
+        }
+
+        // 2) extra heap carved from detected RAM (set up in memory::init)
+        let (dyn_base, dyn_len) = (DYN_HEAP_BASE, DYN_HEAP_LEN);
+        if dyn_len == 0 { return core::ptr::null_mut(); }
+        loop {
+            let cur = self.dyn_offset.load(Ordering::Relaxed);
+            let start = (cur + align - 1) & !(align - 1);
+            let end = match start.checked_add(size) { Some(e) => e, None => return core::ptr::null_mut() };
+            if end > dyn_len { return core::ptr::null_mut(); }
+            if self.dyn_offset.compare_exchange(cur, end, Ordering::SeqCst, Ordering::Relaxed).is_ok() {
+                return (dyn_base + start) as *mut u8;
             }
         }
     }

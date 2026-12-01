@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn clang() -> String { env::var("CLANG").unwrap_or_else(|_| "clang".to_string()) }
+fn clangxx() -> String { env::var("CLANGXX").unwrap_or_else(|_| "clang++".to_string()) }
 
 fn clang_resource_dir() -> Option<String> {
     let out = Command::new(clang()).arg("-print-resource-dir").output().ok()?;
@@ -65,6 +66,46 @@ fn main() {
 
     println!("cargo::rustc-link-arg={}", dock_obj.display());
     println!("cargo::rustc-link-arg={}", shim_obj.display());
+
+    // ---- C support: freestanding C module ----
+    println!("cargo::rerun-if-changed=src/c/goose_c.c");
+    let c_obj = out_dir.join("goose_c.o");
+    let mut cc = Command::new(clang());
+    cc.arg("--target=i686-unknown-none-elf").arg("-ffreestanding").arg("-nostdlib").arg("-nostdinc")
+        .arg("-mno-sse").arg("-mno-sse2").arg("-mno-mmx").arg("-mno-80387").arg("-msoft-float")
+        .arg("-fno-stack-protector").arg("-O1").arg("-std=c11");
+    if let Some(inc) = clang_inc.clone() { cc.arg("-isystem").arg(inc); }
+    cc.arg("-isystem").arg(shim.clone()).arg("-c").arg(root.join("src/c/goose_c.c")).arg("-o").arg(&c_obj);
+    let st = cc.status().expect("clang C failed"); if !st.success() { panic!("clang C failed"); }
+    println!("cargo::rustc-link-arg={}", c_obj.display());
+
+    // ---- C++ support: freestanding C++ module + runtime shim ----
+    println!("cargo::rerun-if-changed=src/cxx/goose_cxx.cpp");
+    let cxx_obj = out_dir.join("goose_cxx.o");
+    let mut cxx = Command::new(clangxx());
+    cxx.arg("--target=i686-unknown-none-elf")
+        .arg("-ffreestanding").arg("-nostdlib").arg("-nostdinc")
+        .arg("-fno-exceptions").arg("-fno-rtti").arg("-fno-threadsafe-statics").arg("-fno-use-cxa-atexit")
+        .arg("-mno-sse").arg("-mno-sse2").arg("-mno-mmx").arg("-mno-80387").arg("-msoft-float")
+        .arg("-fno-stack-protector").arg("-O1").arg("-std=c++17")
+        .arg("-isystem").arg(shim.clone());
+    if let Some(inc) = clang_inc.clone() { cxx.arg("-isystem").arg(inc); }
+    cxx.arg("-c").arg(root.join("src/cxx/goose_cxx.cpp")).arg("-o").arg(&cxx_obj);
+    let st = cxx.status().expect("clang++ failed"); if !st.success() { panic!("clang++ C++ failed"); }
+    println!("cargo::rustc-link-arg={}", cxx_obj.display());
+
+    // ---- x86 assembly cursor (exact xdos arrow, no C++ runtime needed) ----
+    println!("cargo::rerun-if-changed=src/asm/cursor.s");
+    let cursor_obj = out_dir.join("cursor.o");
+    let mut asm = Command::new(clang());
+    asm.arg("--target=i686-unknown-none-elf")
+        .arg("-c")
+        .arg("-x").arg("assembler")
+        .arg(root.join("src/asm/cursor.s"))
+        .arg("-o").arg(&cursor_obj);
+    let st2 = asm.status().expect("clang cursor assembler failed");
+    if !st2.success() { panic!("clang failed to assemble src/asm/cursor.s"); }
+    println!("cargo::rustc-link-arg={}", cursor_obj.display());
 }
 
 fn which(name: &str) -> Option<String> {

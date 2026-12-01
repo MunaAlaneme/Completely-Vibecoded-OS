@@ -12,6 +12,7 @@ pub mod render;
 pub mod audio;
 pub mod input;
 pub mod tween;
+pub mod cursor;
 
 pub const ENGINE_NAME: &str = "Goose";
 pub const ENGINE_VERSION: &str = "1.0.0";

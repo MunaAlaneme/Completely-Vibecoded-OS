@@ -54,3 +54,16 @@ pub fn tone(freq_hz: u32, ms: u64) {
 }
 
 pub fn pc_speaker_beep(freq_hz: u32, ms: u64) { sound::pc_speaker_beep(freq_hz, ms); }
+
+/// **Startup sound** — macOS-style chime + Windows + Ubuntu flavor.
+pub fn startup_sound() {
+    tone(523, 70);   // C5
+    tone(659, 70);   // E5
+    tone(784, 120);  // G5  (macOS-ish arpeggio)
+}
+
+/// **Shutdown sound** — descending + soft off.
+pub fn shutdown_sound() {
+    tone(784, 80); tone(659, 80); tone(523, 130); // down
+    tone(392, 160);                                // low
+}
