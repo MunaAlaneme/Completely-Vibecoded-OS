@@ -78,7 +78,7 @@ struct Qh {
     elem: u32,
 }
 
-#[repr(C, align(32))]
+#[repr(C, align(4096))]
 struct Uhci {
     io: u16,
     present: bool,
@@ -219,21 +219,21 @@ unsafe fn setup_device(u: &mut Uhci) -> bool {
 
     // GET_DESCRIPTOR device, 8 bytes first
     for b in u.ctrl_buf.iter_mut() { *b = 0; }
-    if !control_transfer(u, 0x80, 0x06, 0x0100, 0, 8, false) { return false; }
+    if !control_transfer(u, 0x80, 0x06, 0x0100, 0, 8, false) {return false; }
     let mps = u.ctrl_buf[15];
     if mps >= 8 { u.max_packet = mps as u16; }
 
     // SET_ADDRESS = 1
-    if !control_transfer(u, 0x00, 0x05, 1, 0, 0, false) { return false; }
+    if !control_transfer(u, 0x00, 0x05, 1, 0, 0, false) {return false; }
     u.addr = 1;
     delay_ms(5);
 
     // GET_DESCRIPTOR config (9, then full)
     for b in u.ctrl_buf.iter_mut() { *b = 0; }
-    if !control_transfer(u, 0x80, 0x06, 0x0200, 0, 9, false) { return false; }
+    if !control_transfer(u, 0x80, 0x06, 0x0200, 0, 9, false) {return false; }
     let total = (u.ctrl_buf[10] as u16 | ((u.ctrl_buf[11] as u16) << 8)).min(u.ctrl_buf.len() as u16 - 8);
     for b in u.ctrl_buf.iter_mut() { *b = 0; }
-    if !control_transfer(u, 0x80, 0x06, 0x0200, 0, total, false) { return false; }
+    if !control_transfer(u, 0x80, 0x06, 0x0200, 0, total, false) {return false; }
 
     // Parse config desc for HID interface + interrupt IN endpoint
     let mut off = 8usize; // ctrl_buf[8..] has data
@@ -264,7 +264,7 @@ unsafe fn setup_device(u: &mut Uhci) -> bool {
     }
 
     // SET_CONFIGURATION 1
-    if !control_transfer(u, 0x00, 0x09, 1, 0, 0, false) { return false; }
+    if !control_transfer(u, 0x00, 0x09, 1, 0, 0, false) {return false; }
     delay_ms(5);
     // SET_PROTOCOL boot (0)
     let _ = control_transfer(u, 0x21, 0x0B, 0, 0, 0, false);
@@ -313,13 +313,13 @@ fn parse_hid_report(report: &[u8]) {
 pub fn init() -> bool {
     let dev = match pci::find_by_class_prog(UHCI_CLASS, UHCI_SUBCLASS, UHCI_PROGIF) {
         Some(d) => d,
-        None => return false,
+        None => {return false; },
     };
     unsafe {
         let cmd = dev.read_u32(0x04);
         dev.write_u32(0x04, cmd | 0x05); // IO + bus master
         let bar4 = dev.bar(4);
-        if bar4 & 1 == 0 { return false; }
+        if bar4 & 1 == 0 {return false; }
         let io = (bar4 & !0x1F) as u16;
         if io == 0 { return false; }
 
@@ -339,7 +339,7 @@ pub fn init() -> bool {
         outw(io + REG_USBCMD, USBCMD_HCRESET);
         let start = crate::pit::millis();
         while inw(io + REG_USBCMD) & USBCMD_HCRESET != 0 {
-            if crate::pit::millis().wrapping_sub(start) > 100 { return false; }
+            if crate::pit::millis().wrapping_sub(start) > 100 {return false; }
         }
 
         outw(io + REG_USBINTR, 0);

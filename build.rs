@@ -106,6 +106,32 @@ fn main() {
     let st2 = asm.status().expect("clang cursor assembler failed");
     if !st2.success() { panic!("clang failed to assemble src/asm/cursor.s"); }
     println!("cargo::rustc-link-arg={}", cursor_obj.display());
+
+    // ---- x86 assembly UI primitives ----
+    println!("cargo::rerun-if-changed=src/asm/ui.s");
+    let ui_obj = out_dir.join("ui_asm.o");
+    let mut asm_ui = Command::new(clang());
+    asm_ui.arg("--target=i686-unknown-none-elf")
+        .arg("-c")
+        .arg("-x").arg("assembler")
+        .arg(root.join("src/asm/ui.s"))
+        .arg("-o").arg(&ui_obj);
+    let st_ui = asm_ui.status().expect("clang ui assembler failed");
+    if !st_ui.success() { panic!("clang failed to assemble src/asm/ui.s"); }
+    println!("cargo::rustc-link-arg={}", ui_obj.display());
+
+    // ---- NASM kernel entry (kernel.asm) replaces boot/boot.S ----
+    println!("cargo::rerun-if-changed=kernel.asm");
+    let kern_obj = out_dir.join("kernel_asm.o");
+    let nasm = env::var("NASM").unwrap_or_else(|_| "nasm".to_string());
+    let st_kern = Command::new(&nasm)
+        .arg("-felf32")
+        .arg(root.join("kernel.asm"))
+        .arg("-o").arg(&kern_obj)
+        .status()
+        .expect("nasm kernel.asm failed (install nasm or set NASM)");
+    if !st_kern.success() { panic!("nasm failed to assemble kernel.asm"); }
+    println!("cargo::rustc-link-arg={}", kern_obj.display());
 }
 
 fn which(name: &str) -> Option<String> {

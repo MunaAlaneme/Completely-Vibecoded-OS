@@ -12,7 +12,7 @@ A rewritten from-scratch **i386 operating system** with **Rust (`no_std` + `allo
 
 | Requirement | Status |
 |---|---|
-| **Languages** | **Rust** kernel, **Goose** language modules (compiled to C), **C** shim/modules, **C++** modules, and **32-bit x86 assembly** (boot/cursor). |
+| **Languages** | **Rust** kernel, **Goose** language modules (compiled to C), **C** shim/modules, **C++** modules, **32-bit x86 assembly** (boot/cursor), and **C#** app sources (`apps/csharp/`). |
 | **engine: Goose** | `goose` engine subsystem (`src/goose/`): render / audio / input + Goose-language module. `engine = "Goose"`. |
 | **Support any RAM size** | Multiboot memory-map parsing, bitmap physical-frame allocator, identity-mapped 4 GiB paging (4 MiB pages), 2 MiB static heap **plus a dynamic heap reserved from detected RAM**. Boots from small QEMU RAM sizes (24 MB+, verified) through `-m 2G+`; tiny RAM auto-scales the logical render size; extra RAM enables dirty-rect framebuffer present. |
 | **Operating system** | Interrupts (GDT+IDT+8259 PIC), PIT timer, PS/2 keyboard, **PS/2 mouse + virtio absolute tablet**, serial console, PCI enumeration, **sound**, **Wi-Fi**, networking, software renderer. |
@@ -81,6 +81,11 @@ MEM=2G ./tools/run.sh          # bigger RAM -> dirty-rect framebuffer cache
 # the relative/ADB mouse warp described there. `show-cursor=off` leaves only
 # the guest's own C++ cursor visible.
 TABLET=none ./tools/run.sh     # PS/2 relative fallback (not recommended)
+TABLET=usb ./tools/run.sh      # UHCI usb-tablet (guest has a USB HID driver)
+TABLET=xhci ./tools/run.sh     # qemu-xhci + usb-tablet
+
+# Fixed tablet offset (guest never mixes relative/absolute deltas):
+TABLET_DX=8 TABLET_DY=-4 ./tools/run.sh
 ```
 
 Serial (COM1) logs memory, PCI, sound, networking, framebuffer, and key presses.
@@ -147,6 +152,8 @@ OpenCode
 
 based-ish on:
 https://github.com/eklavya-raj/xdos
+https://github.com/torvalds/linux
+CachyOS
 
 ## 240 FPS target + resizable, 1280x720 default
 
@@ -176,11 +183,19 @@ https://github.com/eklavya-raj/xdos
 * **Resizable QEMU window**: `tools/run.sh` launches QEMU with
   `-display cocoa,zoom-to-fit=on,show-cursor=off` on macOS (gtk/sdl add
   `window-close=on`). The guest draws the only visible cursor.
-* **Absolute pointer**: `-device virtio-tablet-pci` is the default; the guest
-  has a minimal virtio-input driver (`src/virtio_input.rs`) that polls events
-  and feeds `mouse::set_absolute()`. `TABLET=usb` and `TABLET=none` remain as
-  experiments/fallbacks. This avoids the relative-mouse warp described in
-  [QEMU#1301](https://gitlab.com/qemu-project/qemu/-/work_items/1301#note_1188690248).
+* **Absolute pointer (no drift)**: `-device virtio-tablet-pci` is the default;
+  the guest has a minimal virtio-input driver (`src/virtio_input.rs`) that polls
+  events and feeds `mouse::set_absolute()`. `TABLET=usb` (`-usb -device
+  usb-tablet`, UHCI) and `TABLET=xhci` (`-device qemu-xhci -device usb-tablet`)
+  are also available. The guest starts on PS/2 (so the mouse always works) and
+  switches **permanently** to absolute mode on the first real tablet event —
+  no mixing of relative deltas and absolute coordinates after that (mixing
+  causes drift). `TABLET=none ./tools/run.sh` is the pure PS/2 fallback if a
+  QEMU/virtio bug appears (e.g. `Invalid size for indirect buffer table`).
+  See [QEMU#1301](https://gitlab.com/qemu-project/qemu/-/work_items/1301#note_1188690248).
+* **Fixed offset**: GTK uses `zoom-to-fit=off` so host scaling can't desync
+  tablet coords from window pixels; `TABLET_DX`/`TABLET_DY` pass `tsx=`/`tsy=`
+  calibration offsets (render pixels) to the guest, applied in `set_absolute`.
 * **DPI**: `render::set_dpi(scale)` / `dpi()`; render at `hardware/dpi`, scale
   on present; `render::auto_dpi()` snaps 1.0/1.5/2.0; `dpi=N` kernel cmdline.
   The xdos cursor is nearest-neighbour scaled to the hardware framebuffer.

@@ -14,10 +14,12 @@ extern crate alloc;
 
 use core::panic::PanicInfo;
 
-// Boot sector: Multiboot1 header + `_start_multiboot`, assembled by rustc (LLVM).
-core::arch::global_asm!(include_str!("../boot/boot.S"), options(att_syntax));
+// Boot entry `_start_multiboot` + Multiboot1 header live in kernel.asm
+// (NASM), assembled in build.rs. The x86 assembly cursor (src/asm/cursor.s)
+// and UI primitives (src/asm/ui.s) are also linked there.
 
 mod io;
+mod rtc;
 mod serial;
 mod multiboot;
 mod memory;
@@ -29,6 +31,8 @@ mod pit;
 mod keyboard;
 mod mouse;
 mod font;
+mod early_font;
+mod vector_font;
 mod fonts_generated;
 mod ui;
 mod apps;
@@ -181,10 +185,10 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
     // Allocate render buffers at the right size the FIRST time. Vec::clear on
     // the bump heap cannot release the initial full-screen allocation.
     let lowram = total < 48 * 1024 * 1024;
-    let (lw, lh) = if lowram { (640, 360) } else { (fb_w, fb_h) };
+    let (lw, lh) = (fb_w.max(goose::render::MIN_W), fb_h.max(goose::render::MIN_H));
     goose::render::init_logical(fb, fb_w, fb_h, fb_pitch, lw, lh);
     if lowram {
-        kprintln!("[goose] low-RAM mode: {} MB -> render {}x{} (scaled on present)", total / (1024 * 1024), lw, lh);
+        kprintln!("[goose] low-RAM mode: {} MB -> render {}x{} (min 1280x720 enforced)", total / (1024 * 1024), lw, lh);
     }
     goose_lang::init();
     kprintln!("[goose-lang] Goose language module linked; dock_width(7)={}", goose_lang::dock_width(7));
@@ -201,6 +205,7 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
     if !lowram {
         let cmd = unsafe { multiboot::cmdline(mbi) };
         let mut dpi = 0.0f32;
+        let mut off_x = 0i32; let mut off_y = 0i32; let mut neg_x = false; let mut neg_y = false;
         for tok in cmd.split_whitespace() {
             if let Some(v) = tok.strip_prefix("dpi=") { dpi = parse_f32(v); }
             if let Some(res) = tok.strip_prefix("res=") {
@@ -210,6 +215,15 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
                 }
             }
             if tok == "dpi=auto" { goose::render::auto_dpi(); }
+            // tablet coordinate calibration (fixed offset, render pixels)
+            if tok == "tsx=-" { neg_x = true; }
+            if tok == "tsy=-" { neg_y = true; }
+            if let Some(v) = tok.strip_prefix("tsx=") { if v != "-" { off_x = parse_usize(v) as i32; } }
+            if let Some(v) = tok.strip_prefix("tsy=") { if v != "-" { off_y = parse_usize(v) as i32; } }
+        }
+        if off_x != 0 || off_y != 0 {
+            mouse::set_absolute_offset(if neg_x { -off_x } else { off_x }, if neg_y { -off_y } else { off_y });
+            kprintln!("[input] tablet calibration dx={} dy={}", if neg_x { -off_x } else { off_x }, if neg_y { -off_y } else { off_y });
         }
         if dpi > 0.0 { goose::render::set_dpi(dpi); }
     }
@@ -217,13 +231,14 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
     kprintln!("[goose] dpi={} hw={}x{} render={}x{} pitch={}", goose::render::dpi(), goose::render::fb_width(), goose::render::fb_height(), goose::render::width(), goose::render::height(), goose::render::hw_pitch());
     let tablet_ok = virtio_input::init();
     let usb_tablet_ok = usb_hid::init();
-    let abs_ok = tablet_ok || usb_tablet_ok;
-    // Absolute tablet wins: never apply the stale PS/2 relative packets that
-    // QEMU also emits (they randomly clamp the cursor into a corner).
-    mouse::set_absolute_mode(abs_ok);
+    let _abs_ok = tablet_ok || usb_tablet_ok;
+    // Start on PS/2 so the mouse always works. Switch permanently to absolute
+    // on the first real tablet event (no mixing after that = no drift).
+    mouse::set_absolute_mode(false);
     kprintln!("[input] {} {}", virtio_input::describe(), if tablet_ok { "ready" } else { "fallback" });
     if usb_tablet_ok { kprintln!("[input] usb-hid tablet ready"); }
     kprintln!("[boot] ready. ticks={}", pit::ticks());
+    { let dt = rtc::read(); kprintln!("[rtc] {:04}-{:02}-{:02} {:02}:{:02}:{:02} {}", dt.year, dt.month, dt.day, dt.hour24, dt.minute, dt.second, rtc::weekday_name(&dt)); }
     goose::audio::startup_sound();
     kprintln!("==================================================");
 
@@ -243,7 +258,8 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
     let mut scene_key = u64::MAX; // force first full render
     let mut redraws: u64 = 0;
     let mut abs_fallback_done = false;
-    let boot_ms = pit::millis();
+    let mut abs_locked = false;
+    let _boot_ms = pit::millis();
     let mut last_scene_redraw = 0u64;
 
     kprintln!("[goose] target {} fps; resolution {}x{} (resizable); cache level {}",
@@ -257,13 +273,14 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
         let dt = _now_ms.wrapping_sub(prev_ms).min(100) as u32; prev_ms = _now_ms;
         virtio_input::poll();
         usb_hid::poll();
+        mouse::poll();
         let any_abs_event = virtio_input::has_seen_event() || usb_hid::has_seen_event();
-        if abs_ok && !abs_fallback_done && !any_abs_event && pit::millis().wrapping_sub(boot_ms) > 3000 {
-            // Tablet device exists but never delivered events; allow PS/2 fallback.
-            mouse::set_absolute_mode(false);
-            abs_fallback_done = true;
-            kprintln!("[input] no absolute pointer events; falling back to PS/2 mouse");
+        if any_abs_event && !abs_locked {
+            mouse::set_absolute_mode(true);
+            abs_locked = true;
+            kprintln!("[input] absolute tablet active; PS/2 disabled");
         }
+        let _ = &abs_fallback_done;
         ui::update_input(&mut goose_ui);
         ui::update_anim(&mut goose_ui, dt);
 
@@ -294,13 +311,14 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
 
         // Cursor lives directly in the framebuffer: no full redraw on move.
         let ms = mouse::state();
-        goose::cursor::draw_cursor_live(ms.x, ms.y, ms.left, goose::cursor::CursorKind::Arrow);
+        goose::cursor::draw_cursor_live(ms.x, ms.y, ms.left, ui::cursor_at(&goose_ui, ms.x, ms.y));
 
-        // keyboard -> serial echo + terminal app
+        // keyboard -> focused app (editor/terminal/search) + serial echo
         while let Some(c) = goose::input::poll_key_ascii() {
             serial::_print(format_args!("[key] {}", c as char));
             serial::write_str("\n");
             goose_ui.term_last = c;
+            ui::on_key(&mut goose_ui, c);
         }
 
         frame += 1;

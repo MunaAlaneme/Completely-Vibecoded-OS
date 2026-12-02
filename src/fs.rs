@@ -136,6 +136,50 @@ impl RamFs {
 
     pub fn exists(&self, path: &str) -> bool { self.resolve(path).is_some() }
     pub fn size(&self, path: &str) -> Option<u64> { self.resolve(path).map(|i| self.inodes[i].size) }
+
+    pub fn is_dir(&self, path: &str) -> bool {
+        self.resolve(path).map(|i| self.inodes[i].kind == FileType::Directory).unwrap_or(false)
+    }
+
+    pub fn stat(&self, path: &str) -> Result<(FileType, u64), FsError> {
+        let idx = self.resolve(path).ok_or(FsError::NotFound)?;
+        Ok((self.inodes[idx].kind, self.inodes[idx].size))
+    }
+
+    pub fn mkdir_p(&mut self, path: &str) -> Result<(), FsError> {
+        let parts = Self::split(path);
+        let mut cur = String::from("/");
+        for p in parts {
+            if cur == "/" { cur = alloc::format!("/{}", p); } else { cur = alloc::format!("{}/{}", cur, p); }
+            if self.resolve(&cur).is_none() {
+                self.mkdir(&cur)?;
+            } else if !self.is_dir(&cur) {
+                return Err(FsError::NotDir);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn copy_file(&mut self, src: &str, dst: &str) -> Result<(), FsError> {
+        let data = self.read_file(src)?;
+        self.write_file(dst, &data)
+    }
+
+    pub fn rename(&mut self, src: &str, dst: &str) -> Result<(), FsError> {
+        let src_idx = self.resolve(src).ok_or(FsError::NotFound)?;
+        if src_idx == ROOT { return Err(FsError::NotPermitted); }
+        let (dst_parent, dst_name) = self.ensure_parent(dst).ok_or(FsError::NotFound)?;
+        if self.find_child(dst_parent, &dst_name).is_some() { return Err(FsError::Exists); }
+        let old_parent = self.inodes[src_idx].parent;
+        if let Some(pos) = self.inodes[old_parent].children.iter().position(|&i| i==src_idx) {
+            self.inodes[old_parent].children.remove(pos);
+        }
+        self.inodes[src_idx].name = dst_name;
+        self.inodes[src_idx].parent = dst_parent;
+        self.inodes[dst_parent].children.push(src_idx);
+        bump_gen();
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

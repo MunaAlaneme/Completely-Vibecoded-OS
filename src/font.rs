@@ -1,16 +1,13 @@
-//! **Fonts** — real Product Sans + Marlett, pre-rasterised by
-//! `tools/gen_fonts.py` into tightly-cropped 1-bit bitmaps at 11/14/18/24 px.
-//!
-//! Every glyph stores its ink box (`w`,`h`), bearings (`xoff`,`yoff`) and
-//! `advance`, so text is placed by its visible ink instead of by a padded
-//! 14x18 cell. This fixes the old garbled glyphs (out-of-range bit shifts),
-//! overlapping lines and inconsistent sizes. No TTF parser runs in the kernel.
+//! Layered font front-end.
+//!  - Early boot / panic: src/early_font.rs (self-contained bitmap font).
+//!  - UI text: Product Sans outlines (src/fonts_generated.rs) rasterized at
+//!    any size with a cache (src/vector_font.rs).
+//!  - Shaping: ASCII/Latin subset (no HarfBuzz/BiDi in the no_std kernel).
 
 #![allow(dead_code)]
 
-pub use crate::fonts_generated::*;
+use crate::vector_font as vf;
 
-/// Physical pixel sizes baked into the atlas.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TextSize { Small, Body, Title, Display }
 
@@ -21,6 +18,8 @@ impl TextSize {
     #[inline] pub fn px(self) -> usize { SIZES[self.index()] }
 }
 
+const SIZES: [usize; 4] = [11, 14, 18, 26];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FontFace {
     ProductSans,
@@ -30,56 +29,26 @@ pub enum FontFace {
     Marlett,
 }
 
-impl FontFace {
-    #[inline] fn index(self) -> usize {
-        match self {
-            FontFace::ProductSans => 0,
-            FontFace::ProductSansBold => 1,
-            FontFace::ProductSansItalic => 2,
-            FontFace::ProductSansBoldItalic => 3,
-            FontFace::Marlett => 4,
-        }
+#[inline]
+fn face(f: FontFace) -> vf::FaceId {
+    match f {
+        FontFace::ProductSans => vf::FaceId::Regular,
+        FontFace::ProductSansBold => vf::FaceId::Bold,
+        FontFace::ProductSansItalic => vf::FaceId::Italic,
+        FontFace::ProductSansBoldItalic => vf::FaceId::BoldItalic,
+        FontFace::Marlett => vf::FaceId::Marlett,
     }
 }
 
 #[inline]
-pub fn font(face: FontFace, size: TextSize) -> &'static Font {
-    FONTS[size.index()][face.index()]
-}
-
-pub fn font_available(face: FontFace) -> bool {
-    match face {
-        FontFace::ProductSans => PS_REGULAR_AVAILABLE,
-        FontFace::ProductSansBold => PS_BOLD_AVAILABLE,
-        FontFace::ProductSansItalic => PS_ITALIC_AVAILABLE,
-        FontFace::ProductSansBoldItalic => PS_BOLD_ITALIC_AVAILABLE,
-        FontFace::Marlett => MARLETT_AVAILABLE,
-    }
-}
+pub fn font_available(_face: FontFace) -> bool { true }
 
 #[inline]
-fn glyph_index(c: u8) -> Option<usize> {
-    if (FIRST_CHAR..FIRST_CHAR + GLYPH_COUNT as u8).contains(&c) {
-        Some((c - FIRST_CHAR) as usize)
-    } else { None }
-}
+pub fn line_height(size: TextSize) -> usize { size.px() + 4 }
 
 #[inline]
-pub fn glyph(face: FontFace, size: TextSize, c: u8) -> Option<&'static Glyph> {
-    let f = font(face, size);
-    glyph_index(c).map(|i| &f.glyphs[i])
-}
-
-#[inline]
-pub fn line_height(size: TextSize) -> usize { font(FontFace::ProductSans, size).line_h }
-
-#[inline]
-fn advance(face: FontFace, size: TextSize, c: u8) -> i32 {
-    glyph(face, size, c).map(|g| g.advance as i32).unwrap_or(size.px() as i32 / 2)
-}
-
-pub fn str_width_face(s: &str, size: TextSize, face: FontFace) -> i32 {
-    s.bytes().map(|b| advance(face, size, b)).sum()
+pub fn str_width_face(s: &str, size: TextSize, f: FontFace) -> i32 {
+    vf::str_width(s, size.px() as i32, face(f))
 }
 
 #[inline]
@@ -87,57 +56,21 @@ pub fn str_width(s: &str, size: TextSize) -> i32 {
     str_width_face(s, size, FontFace::ProductSans)
 }
 
-/// Top bearing of a string: the smallest glyph `yoff`. `draw_str_*` uses this
-/// so callers can pass the y of the **first visible pixel**, not a cell top.
-fn top_bearing(s: &str, size: TextSize, face: FontFace) -> i16 {
-    let mut top = i16::MAX;
-    for b in s.bytes() {
-        if let Some(g) = glyph(face, size, b) {
-            if g.h > 0 && g.yoff < top { top = g.yoff; }
-        }
-    }
-    if top == i16::MAX { 0 } else { top }
+#[inline]
+pub fn draw_char_face(buf: &mut [u32], stride: usize, sw: usize, sh: usize,
+                      x: i32, y: i32, c: u8, size: TextSize,
+                      color: u32, f: FontFace) -> i32 {
+    vf::draw_char(buf, stride, sw as i32, sh as i32, x, y, c,
+                  size.px() as i32, color, face(f), false, false)
 }
 
 #[inline]
-fn put(buf: &mut [u32], stride: usize, sw: usize, sh: usize, x: i32, y: i32, color: u32) {
-    if x >= 0 && y >= 0 && (x as usize) < sw && (y as usize) < sh {
-        buf[y as usize * stride + x as usize] = color;
-    }
-}
-
-/// Draw `c` with pen origin at `(x,y)`. Returns the pen advance.
-pub fn draw_char_face(buf: &mut [u32], stride: usize, sw: usize, sh: usize,
-                      x: i32, y: i32, c: u8, size: TextSize,
-                      color: u32, face: FontFace) -> i32 {
-    let adv = advance(face, size, c);
-    if let Some(g) = glyph(face, size, c) {
-        let bpr = (g.w + 7) / 8;
-        for row in 0..g.h {
-            for col in 0..g.w {
-                // Bits are MSB-left inside each byte. The old decoder shifted
-                // by `g.w - 1 - col` (>= 8 for wide glyphs), which silently
-                // dropped or duplicated pixels.
-                let byte = g.bits[row * bpr + (col / 8)];
-                if (byte >> (7 - (col & 7))) & 1 == 0 { continue; }
-                put(buf, stride, sw, sh,
-                    x + g.xoff as i32 + col as i32,
-                    y + g.yoff as i32 + row as i32, color);
-            }
-        }
-    }
-    adv
-}
-
-/// Draw a string with its first ink pixel at `(x,y)`. Returns its width.
 pub fn draw_str_face(buf: &mut [u32], stride: usize, sw: usize, sh: usize,
                      x: i32, y: i32, s: &str, size: TextSize,
-                     color: u32, face: FontFace) -> i32 {
-    let bias = top_bearing(s, size, face);
+                     color: u32, f: FontFace) -> i32 {
     let mut cx = x;
     for b in s.bytes() {
-        draw_char_face(buf, stride, sw, sh, cx, y - bias as i32, b, size, color, face);
-        cx += advance(face, size, b);
+        cx += draw_char_face(buf, stride, sw, sh, cx, y, b, size, color, f);
     }
     cx - x
 }
@@ -148,20 +81,20 @@ pub fn draw_str(buf: &mut [u32], stride: usize, sw: usize, sh: usize,
     draw_str_face(buf, stride, sw, sh, x, y, s, size, color, FontFace::ProductSans)
 }
 
-/// Draw a string horizontally centred on `cx` (ink top at `y`).
+#[inline]
 pub fn draw_str_centered(buf: &mut [u32], stride: usize, sw: usize, sh: usize,
                          cx: i32, y: i32, s: &str, size: TextSize,
-                         color: u32, face: FontFace) {
-    let x = cx - str_width_face(s, size, face) / 2;
-    draw_str_face(buf, stride, sw, sh, x, y, s, size, color, face);
+                         color: u32, f: FontFace) {
+    let x = cx - str_width_face(s, size, f) / 2;
+    draw_str_face(buf, stride, sw, sh, x, y, s, size, color, f);
 }
 
-/// Draw a string right-aligned to `right` (ink top at `y`).
+#[inline]
 pub fn draw_str_right(buf: &mut [u32], stride: usize, sw: usize, sh: usize,
                       right: i32, y: i32, s: &str, size: TextSize,
-                      color: u32, face: FontFace) {
-    let x = right - str_width_face(s, size, face);
-    draw_str_face(buf, stride, sw, sh, x, y, s, size, color, face);
+                      color: u32, f: FontFace) {
+    let x = right - str_width_face(s, size, f);
+    draw_str_face(buf, stride, sw, sh, x, y, s, size, color, f);
 }
 
 #[inline]

@@ -95,7 +95,7 @@ def build_x86(cfg, env):
     print(f"[*] Building Goose OS full x86/i386 kernel | engine={ENGINE} | RAM={TARGET_RAM}")
     # regenerate fonts
     try:
-        run([sys.executable, os.path.join(ROOT, "tools", "gen_fonts.py")], env=env, check=False)
+        run([sys.executable, os.path.join(ROOT, "tools", "gen_vector_font.py")], env=env, check=False)
     except Exception as e:
         print(f"[!] font regen skipped: {e}")
 

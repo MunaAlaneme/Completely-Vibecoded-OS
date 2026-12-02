@@ -77,7 +77,12 @@ pub fn enumerate(mut f: impl FnMut(PciDevice)) {
         for device in 0..32u8 {
             let vendor = (read_config_u32(bus, device, 0, 0x00) & 0xFFFF) as u16;
             if vendor == 0xFFFF { continue; }
-            let multifn = read_config_u32(bus, device, 0, 0x0C).to_le_bytes()[3] & 0x80 != 0;
+            // Multi-function bit is bit 7 of the header-type byte at config 0x0C.
+            // The config-space read lands the byte at position 0 or 2 (observed
+            // on QEMU); accept either.
+            let hc_raw = read_config_u32(bus, device, 0, 0x0C).to_le_bytes();
+            let htype = hc_raw[0] | hc_raw[2];
+            let multifn = htype & 0x80 != 0;
             let max_fn = if multifn { 8 } else { 1 };
             for function in 0..max_fn {
                 let v = read_config_u32(bus, device, function, 0x00);
@@ -89,7 +94,8 @@ pub fn enumerate(mut f: impl FnMut(PciDevice)) {
                 let subclass = ((class_reg >> 16) & 0xFF) as u8;
                 let class_code = ((class_reg >> 24) & 0xFF) as u8;
                 let revision = (class_reg & 0xFF) as u8;
-                let header_type = read_config_u32(bus, device, function, 0x0C).to_le_bytes()[3];
+                let hb = read_config_u32(bus, device, function, 0x0C).to_le_bytes();
+                let header_type = hb[0] | hb[2];
                 let irq = read_config_u32(bus, device, function, 0x3C);
                 f(PciDevice {
                     bus, device, function, vendor_id, device_id,

@@ -11,6 +11,9 @@ use alloc::vec::Vec;
 
 pub const DEFAULT_W: usize = 1280;
 pub const DEFAULT_H: usize = 720;
+/// Logical resolution never drops below the Windows-11-style baseline.
+pub const MIN_W: usize = 1280;
+pub const MIN_H: usize = 720;
 pub const DEFAULT_FB_ADDR: usize = 0xFD00_0000;
 pub const DEFAULT_DPI_SCALE: f32 = 1.0;
 
@@ -83,7 +86,7 @@ pub fn set_hw_resolution(fb_width: usize, fb_height: usize, pitch_px: usize) {
 
 /// **Resizable**: any size; realloc + rebuild gradient; clamp mouse.
 pub fn set_resolution(w: usize, h: usize) {
-    let w = w.max(1); let h = h.max(1);
+    let w = w.max(MIN_W); let h = h.max(MIN_H);
     unsafe {
         let r = core::ptr::addr_of_mut!(RENDERER); (*r).width = w; (*r).height = h;
         let n = w.saturating_mul(h);
@@ -135,20 +138,26 @@ pub fn alpha_blend(fg: u32, bg: u32, alpha: u8) -> u32 {
 fn gradient_pixel(x: usize, y: usize, sw: usize, sh: usize) -> u32 {
     let sh1 = sh.max(1) as i32; let sw1 = sw.max(1) as i32;
     let xf = x as i32; let yf = y as i32;
-    // Liquid-glass aurora: deep blue base with cyan/violet highlights.
-    let mut r = 10 + (yf * 30) / sh1 + (xf * 10) / sw1;
-    let mut g = 30 + (yf * 55) / sh1 + (xf * 18) / sw1;
-    let mut b = 70 + (yf * 110) / sh1 - (xf * 8) / sw1;
-    // Soft cyan bloom top-right
-    let dx1 = xf - (sw1 * 3 / 4); let dy1 = yf - (sh1 / 4);
-    let d1 = (dx1 * dx1 + dy1 * dy1) / 64;
-    let glow1 = (2200i32.saturating_sub(d1)).max(0) / 28;
-    r += glow1 / 6; g += glow1; b += glow1;
-    // Violet bloom bottom-left
-    let dx2 = xf - (sw1 / 4); let dy2 = yf - (sh1 * 3 / 4);
-    let d2 = (dx2 * dx2 + dy2 * dy2) / 64;
-    let glow2 = (1800i32.saturating_sub(d2)).max(0) / 30;
-    r += glow2 / 2; g += glow2 / 8; b += glow2;
+    // Windows 11 SE-inspired soft bloom: light blue/cyan/purple/pink.
+    let mut r = 78 + (xf * 40) / sw1 - (yf * 18) / sh1;
+    let mut g = 140 + (xf * 35) / sw1 + (yf * 10) / sh1;
+    let mut b = 210 + (yf * 25) / sh1 + (xf * 10) / sw1;
+
+    let dx1 = xf - (sw1 * 2 / 3); let dy1 = yf - (sh1 / 3);
+    let d1 = (dx1 * dx1 + dy1 * dy1) / 72;
+    let c1 = (2600i32.saturating_sub(d1)).max(0) / 26;
+    r += c1 / 5; g += c1; b += c1; // cyan
+
+    let dx2 = xf - (sw1 / 3); let dy2 = yf - (sh1 * 2 / 3);
+    let d2 = (dx2 * dx2 + dy2 * dy2) / 72;
+    let c2 = (2200i32.saturating_sub(d2)).max(0) / 28;
+    r += c2; g += c2 / 3; b += c2; // purple/pink
+
+    let dx3 = xf - (sw1 / 2); let dy3 = yf - (sh1 / 2);
+    let d3 = (dx3 * dx3 + dy3 * dy3) / 90;
+    let c3 = (1600i32.saturating_sub(d3)).max(0) / 40;
+    r += c3; g += c3; b += c3 / 3; // warm center
+
     let r = r.clamp(0, 255) as u32;
     let g = g.clamp(0, 255) as u32;
     let b = b.clamp(0, 255) as u32;
@@ -227,12 +236,16 @@ fn clip_rect(x: i32, y: i32, w: i32, h: i32, sw: i32, sh: i32) -> Option<(i32, i
     if x1 <= x0 || y1 <= y0 { None } else { Some((x0, y0, x1, y1)) }
 }
 
+extern "C" {
+    fn asm_fill_rect(buf: *mut u32, stride: i32, sw: i32, sh: i32,
+                     x: i32, y: i32, w: i32, h: i32, color: u32);
+}
+
 pub fn draw_rect(buf: &mut [u32], x: i32, y: i32, w: i32, h: i32, color: u32) {
     let sw = width() as i32; let sh = height() as i32; let stride = width();
-    if stride == 0 { return; }
-    if let Some((x0, y0, x1, y1)) = clip_rect(x, y, w, h, sw, sh) {
-        let mut row = y0; while row < y1 { let ro = row as usize * stride; let mut col = x0; while col < x1 { let idx = ro + col as usize; if idx < buf.len() { buf[idx] = color; } col += 1; } row += 1; }
-    }
+    if stride == 0 || w <= 0 || h <= 0 { return; }
+    // Assembly implementation (32-bit x86, src/asm/ui.s): clipped fill.
+    unsafe { asm_fill_rect(buf.as_mut_ptr(), stride as i32, sw, sh, x, y, w, h, color); }
 }
 
 pub fn draw_glass_rect(buf: &mut [u32], x: i32, y: i32, w: i32, h: i32, alpha: u8, tint: u32) {

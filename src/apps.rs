@@ -21,6 +21,10 @@ pub enum AppKind {
     Weather,
     Todo,
     Editor,
+    TaskMgr,
+    Registry,
+    Games,
+    SysInfo,
 }
 
 impl AppKind {
@@ -40,6 +44,10 @@ impl AppKind {
             "WEATHER" => AppKind::Weather,
             "TODO" => AppKind::Todo,
             "EDITOR" => AppKind::Editor,
+            "TASKMGR" | "TASK MANAGER" => AppKind::TaskMgr,
+            "REGISTRY" | "REGEDIT" => AppKind::Registry,
+            "GAMES" | "GAME" => AppKind::Games,
+            "SYSINFO" | "SYSTEM INFO" => AppKind::SysInfo,
             _ => AppKind::About,
         }
     }
@@ -61,6 +69,10 @@ impl AppKind {
             AppKind::Weather => "Weather",
             AppKind::Todo => "Todo",
             AppKind::Editor => "Editor",
+            AppKind::TaskMgr => "Task Manager",
+            AppKind::Registry => "Registry",
+            AppKind::Games => "Games",
+            AppKind::SysInfo => "System Info",
         }
     }
     pub fn color(self) -> u32 {
@@ -81,6 +93,10 @@ impl AppKind {
             AppKind::Weather => 0x000284C7,
             AppKind::Todo => 0x0016A34A,
             AppKind::Editor => 0x00334155,
+            AppKind::TaskMgr => 0x00B91C1C,
+            AppKind::Registry => 0x007C3AED,
+            AppKind::Games => 0x00DB2777,
+            AppKind::SysInfo => 0x000EA5A4,
         }
     }
     pub fn default_size(self) -> (i32, i32) {
@@ -101,6 +117,10 @@ impl AppKind {
             AppKind::Weather => (360, 320),
             AppKind::Todo => (360, 360),
             AppKind::Editor => (520, 360),
+            AppKind::TaskMgr => (480, 340),
+            AppKind::Registry => (440, 360),
+            AppKind::Games => (360, 320),
+            AppKind::SysInfo => (420, 320),
         }
     }
 }

@@ -9,6 +9,8 @@
 
 extern crate alloc;
 
+use alloc::string::{String, ToString};
+
 use crate::font::{self, FontFace, TextSize};
 use crate::goose::render;
 use crate::goose::tween::{Easing, Tween};
@@ -53,6 +55,10 @@ pub const APPS: &[App] = &[
     App { name: "TODO",     color: 0x0016A34A },
     App { name: "EDITOR",   color: 0x00334155 },
     App { name: "ABOUT",    color: 0x00EF4444 },
+    App { name: "TASKMGR",  color: 0x00B91C1C },
+    App { name: "REGISTRY", color: 0x007C3AED },
+    App { name: "GAMES",    color: 0x00DB2777 },
+    App { name: "SYSINFO",  color: 0x000EA5A4 },
 ];
 
 const N_APPS: usize = APPS.len();
@@ -123,6 +129,32 @@ pub struct Ui {
     pub term_last: u8,
     pub paint: [u8; PAINT_W * PAINT_H],
     pub paint_color: u8,
+    // functional app state (fixed buffers: Ui::new is const, no allocator)
+    pub files_path: [u8; 128],
+    pub files_path_len: usize,
+    pub files_sel: usize,
+    pub files_scroll: usize,
+    pub files_view: [u8; 256],
+    pub files_view_len: usize,
+    pub files_view_open: bool,
+    pub editor_text: [u8; 256],
+    pub editor_len: usize,
+    pub term_line: [u8; 64],
+    pub term_len: usize,
+    pub search_text: [u8; 32],
+    pub search_len: usize,
+    pub clock_24h: bool,
+    pub weather_city: usize,
+    pub about_page: usize,
+    pub term_reply: [u8; 256],
+    pub term_reply_len: usize,
+    pub net_refresh: usize,
+    pub search_focused: bool,
+    pub task_refresh: usize,
+    pub reg_expand: [bool; 4],
+    pub files_hscroll: usize,
+    pub game_score: u32,
+    pub game_best: u32,
 }
 
 impl Ui {
@@ -135,6 +167,16 @@ impl Ui {
             term_last: 0,
             paint: [0; PAINT_W * PAINT_H],
             paint_color: 1,
+            files_path: [b'/'; 128], files_path_len: 1,
+            files_sel: 0, files_scroll: 0,
+            files_view: [0; 256], files_view_len: 0, files_view_open: false,
+            editor_text: [0; 256], editor_len: 0,
+            term_line: [0; 64], term_len: 0,
+            search_text: [0; 32], search_len: 0,
+            clock_24h: true, weather_city: 0, about_page: 0,
+            term_reply: [0; 256], term_reply_len: 0, net_refresh: 0, search_focused: false,
+            task_refresh: 0, reg_expand: [false; 4], files_hscroll: 0,
+            game_score: 0, game_best: 0,
             start_menu_open: false,
             hovered_dock: -1, hovered_menu: -1, hovered_start: false,
             menu_anim: Tween::idle(0.0),
@@ -236,6 +278,45 @@ fn draw_rounded_alpha(bb: &mut [u32], x: i32, y: i32, w: i32, h: i32, radius: i3
     }
 }
 
+// ---- scrollbars -----------------------------------------------------------
+pub const SB_THICK: i32 = 12;
+
+#[inline]
+fn sb_track_color() -> u32 { 0x00E5E7EB }
+#[inline]
+fn sb_thumb_color() -> u32 { 0x009CA3AF }
+
+pub fn sb_thumb_len(track: i32, total: i32, visible: i32) -> i32 {
+    if total <= visible || total <= 0 { return track; }
+    (track * visible / total).max(16).min(track)
+}
+pub fn sb_thumb_pos(track: i32, total: i32, visible: i32, scroll: i32) -> i32 {
+    let len = sb_thumb_len(track, total, visible);
+    let max_scroll = (total - visible).max(1);
+    (track - len) * scroll.clamp(0, max_scroll) / max_scroll
+}
+
+pub fn draw_scrollbar_v(bb: &mut [u32], x: i32, y: i32, h: i32, total: i32, visible: i32, scroll: i32) {
+    draw_rect(bb, x, y, SB_THICK, h, sb_track_color());
+    let len = sb_thumb_len(h, total, visible);
+    let pos = sb_thumb_pos(h, total, visible, scroll);
+    render::draw_rounded_rect(bb, x + 2, y + pos + 1, SB_THICK - 4, (len - 2).max(4), 3, sb_thumb_color());
+}
+
+pub fn draw_scrollbar_h(bb: &mut [u32], x: i32, y: i32, w: i32, total: i32, visible: i32, scroll: i32) {
+    draw_rect(bb, x, y, w, SB_THICK, sb_track_color());
+    let len = sb_thumb_len(w, total, visible);
+    let pos = sb_thumb_pos(w, total, visible, scroll);
+    render::draw_rounded_rect(bb, x + pos + 1, y + 2, (len - 2).max(4), SB_THICK - 4, 3, sb_thumb_color());
+}
+
+/// Map a click on a vertical track to a scroll offset (page click).
+pub fn sb_v_scroll_at(track_y: i32, track_h: i32, click_y: i32, total: i32, visible: i32) -> i32 {
+    let max_scroll = (total - visible).max(0);
+    if max_scroll == 0 { return 0; }
+    ((click_y - track_y) * max_scroll / track_h.max(1)).clamp(0, max_scroll)
+}
+
 // ---- app icons ------------------------------------------------------------
 
 /// 12x12 pixel art: `.` transparent, `W` white, `K` near-black, `g` slate.
@@ -271,6 +352,26 @@ fn icon_art(kind: AppKind) -> &'static [&'static str; 12] {
             "....WWWW....", "..WWWWWWWW..", ".WWKWWWWKWW.", "WWKKWWWWKKWW",
             "WWKKWWWWKKWW", "WWWWWKKWWWWW", "WWWWWKKWWWWW", "WWKKWWWWKKWW",
             "WWKKWWWWKKWW", ".WWKWWWWKWW.", "..WWWWWWWW..", "....WWWW....",
+        ],
+        AppKind::TaskMgr => &[
+            "WWWWWWWWWWWW", "WKKKKKKKKKKW", "WKKWWKKKWWWK", "WKWWWWKWWWWK",
+            "WKKKKKKKKKKW", "WKWWKKKWWKKW", "WKKKKKKKKKKW", "WKKWWKWWKWWW",
+            "WKKKKKKKKKKW", "WWWWWWWWWWWW", "............", "............",
+        ],
+        AppKind::Games => &[
+            "WWWWWWWWWWWW", "WKWKWKWKWKWK", "WKKKKKKKKKWK", "WKKWKKKKWKWK",
+            "WKKKKKKKKKWK", "WKWKKKKKKWWK", "WKKKKKKKKKWK", "WKKKWKKWKKWK",
+            "WKKKKKKKKKWK", "WWWWWWWWWWWW", "............", "............",
+        ],
+        AppKind::SysInfo => &[
+            "WWWWWWWWWWWW", "WKKKKKKKKKKW", "WKWWWWWWWWKW", "WKWKWWWWKWKW",
+            "WKWWWWWWWWKW", "WKKKKKKKKKKW", "WKKWKKKKKKWK", "WKWKKKKKKKWK",
+            "WKKKKKKKKKKW", "WWWWWWWWWWWW", "............", "............",
+        ],
+        AppKind::Registry => &[
+            "WWWWWWWWWWWW", "WKWKWKWKWKWK", "WWWWWWWWWWWW", "WKWWWWWWWWWK",
+            "WKKWKKKKKKWK", "WKKKWKKKKKWK", "WKWWWWWWWWWK", "WKKKKKKKKKWK",
+            "WKKKKKKKKKWK", "WWWWWWWWWWWW", "............", "............",
         ],
         AppKind::About => &[
             "............", "....WWWW....", "...WKKKKW...", "..WKWWWWKW..",
@@ -368,7 +469,7 @@ pub fn render_scene(ui: &Ui, bb: &mut [u32]) {
     // Desktop liquid-glass branding
     draw_text_bold(bb, 28, 28, "Goose OS", TextSize::Display, 0x00F8FAFC);
     draw_text(bb, 30, 64, "Rust + Goose + C + C++ + ASM", TextSize::Body, 0x00DDE7F3);
-    draw_text(bb, 30, 86, "Liquid Glass UI  •  PE32 .exe  •  240 FPS target", TextSize::Small, 0x00C7D8EA);
+    draw_text(bb, 30, 86, "Liquid Glass UI  |  PE32 .exe  |  240 FPS target", TextSize::Small, 0x00C7D8EA);
 
     // --- Start button (bottom-left, hover + press tween) ---
     let sr = start_btn_rect(sh);
@@ -410,6 +511,22 @@ pub fn render_scene(ui: &Ui, bb: &mut [u32]) {
         }
     }
 
+    // --- Taskbar clock (12/24h + date), bottom-right ---
+    let sh2 = sh;
+    let dt = crate::rtc::read();
+    let h24 = dt.hour24 as i32;
+    let hh = if ui.clock_24h { h24 } else { let x = h24 % 12; if x == 0 { 12 } else { x } };
+    let ampm = if h24 < 12 { "AM" } else { "PM" };
+    let time_str = if ui.clock_24h { alloc::format!("{:02}:{:02}:{:02}", hh, dt.minute, dt.second) }
+                   else { alloc::format!("{:02}:{:02}:{:02} {}", hh, dt.minute, dt.second, ampm) };
+    let date_str = alloc::format!("{}/{:02}/{:02}", dt.year, dt.month, dt.day);
+    let rx = sw - 8;
+    let ty = dock_origin_y(sh2) - 22;
+    let tw = font::str_width(&time_str, TextSize::Small);
+    let dw = font::str_width(&date_str, TextSize::Small);
+    draw_text(bb, rx - tw, ty, &time_str, TextSize::Small, 0x00FFFFFF);
+    draw_text(bb, rx - dw, ty + 13, &date_str, TextSize::Small, 0x00DDE7F3);
+
     // --- Start menu (spring scale + fade + slide; macOS + Windows7) ---
     let t = ui.menu_anim.value().clamp(0.0, 1.0);
     if t > 0.001 {
@@ -427,7 +544,11 @@ pub fn render_scene(ui: &Ui, bb: &mut [u32]) {
         draw_text_bold(bb, mx + 30, my + 8, "GOOSE OS", TextSize::Body, 0x00FFFFFF);          // Windows/Ubuntu title
         // search box (Windows 11 / macOS Spotlight / Ubuntu)
         render::draw_rounded_rect(bb, mx + 6, my + (MENU_HEADER as f32*scale) as i32 + MENU_PAD, mw - 12, (MENU_SEARCH_H as f32*scale) as i32, 6, 0x00334155);
-        draw_text(bb, mx + 12, my + (MENU_HEADER as f32*scale) as i32 + MENU_PAD + 6, "Search", TextSize::Small, 0x0094A3B8);
+        if ui.search_len > 0 {
+            draw_text(bb, mx + 12, my + (MENU_HEADER as f32*scale) as i32 + MENU_PAD + 6, &alloc::format!("Search: {}", search_str(ui)), TextSize::Small, 0x00FFFFFF);
+        } else {
+            draw_text(bb, mx + 12, my + (MENU_HEADER as f32*scale) as i32 + MENU_PAD + 6, "Search (type to filter)", TextSize::Small, 0x0094A3B8);
+        }
         if t > 0.45 {
             let reveal = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
             let slide_items = ((1.0 - reveal) * 10.0) as i32;
@@ -437,6 +558,7 @@ pub fn render_scene(ui: &Ui, bb: &mut [u32]) {
                 let hot = point_in(ms.x, ms.y, item_rect);
                 if hot { render::draw_rounded_rect(bb, item_rect.0, item_rect.1, item_rect.2, item_rect.3, 6, 0x002563EB); }
                 let app = &APPS[i as usize];
+                if !search_matches(ui, app.name) { continue; }
                 draw_app_icon(bb, AppKind::from_name(app.name), mx + 10, iy + 4, 16);
                 draw_text(bb, mx + 32, iy + 7, app.name, TextSize::Body, 0x00FFFFFF);
             }
@@ -556,6 +678,148 @@ pub fn update_anim(ui: &mut Ui, dt_ms: u32) {
     for i in 0..ui.window_count { ui.windows[i].open_anim.update(dt_ms); }
 }
 
+// ---- helper buffers --------------------------------------------------------
+
+#[inline] pub fn files_path_str(ui: &Ui) -> &str {
+    core::str::from_utf8(&ui.files_path[..ui.files_path_len]).unwrap_or("/")
+}
+#[inline] pub fn file_view_str(ui: &Ui) -> &str {
+    core::str::from_utf8(&ui.files_view[..ui.files_view_len]).unwrap_or("")
+}
+#[inline] pub fn editor_str(ui: &Ui) -> &str {
+    core::str::from_utf8(&ui.editor_text[..ui.editor_len]).unwrap_or("")
+}
+#[inline] pub fn term_str(ui: &Ui) -> &str {
+    core::str::from_utf8(&ui.term_line[..ui.term_len]).unwrap_or("")
+}
+#[inline] pub fn search_str(ui: &Ui) -> &str {
+    core::str::from_utf8(&ui.search_text[..ui.search_len]).unwrap_or("")
+}
+pub fn search_matches(ui: &Ui, name: &str) -> bool {
+    let q = search_str(ui);
+    if q.is_empty() { return true; }
+    let mut low = [0u8; 32];
+    for (i, b) in name.bytes().enumerate().take(32) { low[i] = b.to_ascii_lowercase(); }
+    let needle = q.as_bytes();
+    low[..name.len().min(32)].windows(needle.len()).any(|w| w == needle)
+}
+
+fn buf_set(dst: &mut [u8], len: &mut usize, s: &str) {
+    let cap = dst.len();
+    let b = s.as_bytes(); let n = b.len().min(cap);
+    dst[..n].copy_from_slice(&b[..n]); *len = n;
+}
+fn buf_push(dst: &mut [u8], len: &mut usize, byte: u8) {
+    let cap = dst.len();
+    if *len < cap { dst[*len] = byte; *len += 1; }
+}
+
+pub fn set_files_path(ui: &mut Ui, path: &str) {
+    let n = path.len().min(ui.files_path.len());
+    ui.files_path[..n].copy_from_slice(&path.as_bytes()[..n]);
+    ui.files_path_len = n;
+    ui.files_sel = 0; ui.files_scroll = 0; ui.files_view_open = false;
+}
+
+fn files_join(dir: &str, name: &str, out: &mut [u8; 128]) -> usize {
+    let mut s = if dir.ends_with('/') { alloc::string::String::from(dir) } else { alloc::format!("{}/", dir) };
+    s.push_str(name);
+    let n = s.len().min(out.len());
+    out[..n].copy_from_slice(&s.as_bytes()[..n]);
+    n
+}
+
+fn files_parent(ui: &mut Ui) {
+    let p = files_path_str(ui);
+    let parent = if p == "/" { "/".to_string() } else {
+        let t = p.trim_end_matches('/');
+        match t.rfind('/') { Some(0) => "/".to_string(), Some(i) => t[..i].to_string(), None => "/".to_string() }
+    };
+    set_files_path(ui, &parent);
+}
+
+/// Keyboard input routed to the focused app.
+pub fn on_key(ui: &mut Ui, c: u8) {
+    let focused_kind = if ui.focused < ui.window_count { Some(ui.windows[ui.focused].kind) } else { None };
+    match c {
+        8 => { // backspace
+            if ui.start_menu_open && ui.search_len > 0 { ui.search_len -= 1; return; }
+            match focused_kind {
+                Some(AppKind::Editor) => { if ui.editor_len > 0 { ui.editor_len -= 1; } }
+                Some(AppKind::Terminal) => { if ui.term_len > 0 { ui.term_len -= 1; } }
+                _ => {}
+            }
+            return;
+        }
+        13 | 10 => { // enter
+            if focused_kind == Some(AppKind::Terminal) {
+                let cmd = term_str(ui).to_string();
+                let reply = match cmd.as_str() {
+                    "help" => "help | echo | ver | ls | clear | date".to_string(),
+                    "ver" => "Goose OS 8.0 (Rust + Goose + C/C++ + ASM)".to_string(),
+                    "echo" => "".to_string(),
+                    "ls" => crate::fs::vfs().list("/").map(|v| v.join("  ")).unwrap_or_else(|_| "(empty)".to_string()),
+                    "clear" => { ui.term_len = 0; String::new() }
+                    "date" => "Goose OS uptime from PIT ticks".to_string(),
+                    _ if cmd.starts_with("echo ") => cmd[5..].to_string(),
+                    _ if cmd.is_empty() => String::new(),
+                    _ => "unknown command (try help)".to_string(),
+                };
+                buf_set(&mut ui.term_reply, &mut ui.term_reply_len, &reply);
+                ui.term_len = 0;
+            }
+            return;
+        }
+        27 => { ui.files_view_open = false; ui.start_menu_open = false; return; } // escape
+        _ => {}
+    }
+    if c < 0x20 { return; }
+    match focused_kind {
+        Some(AppKind::Editor) => buf_push(&mut ui.editor_text, &mut ui.editor_len, c),
+        Some(AppKind::Terminal) => buf_push(&mut ui.term_line, &mut ui.term_len, c),
+        _ => {}
+    }
+    if ui.start_menu_open && ui.search_len < ui.search_text.len() {
+        buf_push(&mut ui.search_text, &mut ui.search_len, c);
+    }
+}
+
+/// Dynamic cursor kind depending on what's under the pointer.
+pub fn cursor_at(ui: &Ui, mx: i32, my: i32) -> crate::goose::cursor::CursorKind {
+    use crate::goose::cursor::CursorKind::*;
+    // Paint canvas -> crosshair
+    let count = APPS.len() as i32;
+    // scan windows top-down (last = topmost)
+    let mut i = ui.window_count;
+    while i > 0 {
+        i -= 1;
+        let win = &ui.windows[i];
+        if !win.open || win.minimized { continue; }
+        let (x, y, w, h) = (win.x, win.y, win.w, win.h);
+        if mx < x - 6 || mx > x + w + 6 || my < y - 6 || my > y + h + 6 { continue; }
+        if !win.maximized {
+            let m = 6;
+            let on_l = mx >= x - m && mx <= x + m;
+            let on_r = mx >= x + w - m && mx <= x + w + m;
+            let on_t = my >= y - m && my <= y + m;
+            let on_b = my >= y + h - m && my <= y + h + m;
+            if (on_l || on_r) && (on_t || on_b) { return ResizeD; }
+            if on_l || on_r { return ResizeH; }
+            if on_t || on_b { return ResizeV; }
+        }
+        if my >= y && my < y + TITLEBAR { return Move; }
+        if win.kind == AppKind::Paint {
+            let px0 = x + 14; let py0 = y + TITLEBAR + 12;
+            if point_in(mx, my, paint_rect(px0, py0)) { return Crosshair; }
+        }
+        if win.kind == AppKind::Editor { return Text; }
+        if win.kind == AppKind::Terminal && my > y + TITLEBAR { return Text; }
+        return Arrow;
+    }
+    let _ = count;
+    Arrow
+}
+
 pub fn update_input(ui: &mut Ui) {
     let sw = render::width() as i32; let sh = render::height() as i32;
     let count = APPS.len() as i32;
@@ -604,9 +868,14 @@ pub fn update_input(ui: &mut Ui) {
                 if e & 2 != 0 { nw = ow + dx; }
                 if e & 4 != 0 { ny = oy + dy; nh = oh - dy; }
                 if e & 8 != 0 { nh = oh + dy; }
-                nw = nw.max(220); nh = nh.max(120);
+                let sw2 = render::width() as i32;
+                let sh2 = render::height() as i32;
+                nw = nw.clamp(220, sw2.max(220));
+                nh = nh.clamp(120, sh2.max(120));
                 if e & 1 != 0 { nx = ox + ow - nw; }
                 if e & 4 != 0 { ny = oy + oh - nh; }
+                nx = nx.clamp(0, (sw2 - 80).max(0));
+                ny = ny.clamp(0, (sh2 - 60).max(0));
                 ui.windows[ri].x = nx; ui.windows[ri].y = ny; ui.windows[ri].w = nw; ui.windows[ri].h = nh;
                 ui.windows[ri].normal = (nx,ny,nw,nh);
             }
@@ -663,13 +932,64 @@ pub fn update_input(ui: &mut Ui) {
                     if point_in(ms.x, ms.y, (cx, cy+40, 52, 26)) { focus_window(ui, i); crate::goose::render::set_dpi(1.0); button_sound(); return; }
                     if point_in(ms.x, ms.y, (cx+60, cy+40, 52, 26)) { focus_window(ui, i); crate::goose::render::set_dpi(1.5); button_sound(); return; }
                     if point_in(ms.x, ms.y, (cx+120, cy+40, 52, 26)) { focus_window(ui, i); crate::goose::render::set_dpi(2.0); button_sound(); return; }
-                    if point_in(ms.x, ms.y, (cx, cy+104, 52, 26)) { focus_window(ui, i); crate::goose::render::set_resolution(1024, 768); clamp_windows(ui); button_sound(); return; }
-                    if point_in(ms.x, ms.y, (cx+60, cy+104, 52, 26)) { focus_window(ui, i); crate::goose::render::set_resolution(1280, 720); clamp_windows(ui); button_sound(); return; }
-                    if point_in(ms.x, ms.y, (cx+120, cy+104, 52, 26)) { focus_window(ui, i); crate::goose::render::set_resolution(1366, 768); clamp_windows(ui); button_sound(); return; }
-                    if point_in(ms.x, ms.y, (cx, cy+132, 52, 26)) { focus_window(ui, i); crate::goose::render::set_resolution(1600, 900); clamp_windows(ui); button_sound(); return; }
+                    if point_in(ms.x, ms.y, (cx, cy+104, 52, 26)) { focus_window(ui, i); crate::goose::render::set_resolution(1280, 720); clamp_windows(ui); button_sound(); return; }
+                    if point_in(ms.x, ms.y, (cx+60, cy+104, 52, 26)) { focus_window(ui, i); crate::goose::render::set_resolution(1366, 768); clamp_windows(ui); button_sound(); return; }
+                    if point_in(ms.x, ms.y, (cx+120, cy+104, 52, 26)) { focus_window(ui, i); crate::goose::render::set_resolution(1600, 900); clamp_windows(ui); button_sound(); return; }
+                    if point_in(ms.x, ms.y, (cx, cy+132, 52, 26)) { focus_window(ui, i); crate::goose::render::set_resolution(1920, 1080); clamp_windows(ui); button_sound(); return; }
                     if point_in(ms.x, ms.y, (cx, cy+186, 52, 26)) { focus_window(ui, i); crate::mouse::set_sensitivity(0.5); button_sound(); return; }
                     if point_in(ms.x, ms.y, (cx+60, cy+186, 52, 26)) { focus_window(ui, i); crate::mouse::set_sensitivity(1.0); button_sound(); return; }
                     if point_in(ms.x, ms.y, (cx+120, cy+186, 52, 26)) { focus_window(ui, i); crate::mouse::set_sensitivity(2.0); button_sound(); return; }
+                }
+                AppKind::Network => {
+                    if point_in(ms.x, ms.y, (cx, cy + 72, 96, 24)) {
+                        focus_window(ui, i); ui.net_refresh = ui.net_refresh.wrapping_add(1);
+                        button_sound(); return;
+                    }
+                }
+                AppKind::About => {
+                    if point_in(ms.x, ms.y, (cx, cy + 96, 72, 24)) {
+                        focus_window(ui, i); ui.about_page = (ui.about_page + 1) % 3;
+                        button_sound(); return;
+                    }
+                }
+                AppKind::Clock => {
+                    if point_in(ms.x, ms.y, (cx, cy + 246, 120, 24)) {
+                        focus_window(ui, i); ui.clock_24h = !ui.clock_24h;
+                        button_sound(); return;
+                    }
+                }
+                AppKind::Weather => {
+                    if point_in(ms.x, ms.y, (cx + 120, cy + 22, 64, 22)) {
+                        focus_window(ui, i); ui.weather_city = (ui.weather_city + 1) % 4;
+                        button_sound(); return;
+                    }
+                }
+                AppKind::Monitor => {
+                    if point_in(ms.x, ms.y, (cx, cy + 124, 96, 24)) {
+                        focus_window(ui, i);
+                        let mut v = alloc::vec![0u8; 4096];
+                        for b in v.iter_mut() { *b = 1; }
+                        button_sound(); return;
+                    }
+                }
+                AppKind::TaskMgr => {
+                    if point_in(ms.x, ms.y, (cx + 120, cy, 96, 22)) { focus_window(ui, i); ui.task_refresh = ui.task_refresh.wrapping_add(1); button_sound(); return; }
+                }
+                AppKind::Registry => {
+                    let mut ly = cy + 26;
+                    for ki in 0..4usize {
+                        if point_in(ms.x, ms.y, (cx + 4, ly, 200, 18)) {
+                            focus_window(ui, i); ui.reg_expand[ki % ui.reg_expand.len()] = !ui.reg_expand[ki % ui.reg_expand.len()];
+                            button_sound(); return;
+                        }
+                        ly += 18;
+                    }
+                }
+                AppKind::Games => {
+                    if point_in(ms.x, ms.y, (cx + 70, cy + 170, 120, 30)) {
+                        focus_window(ui, i); ui.game_score += 1; if ui.game_score > ui.game_best { ui.game_best = ui.game_score; }
+                        button_sound(); return;
+                    }
                 }
                 AppKind::Calculator => {
                     for row in 0..4 {
@@ -741,26 +1061,80 @@ pub fn update_input(ui: &mut Ui) {
                     }
                 }
                 AppKind::Files => {
-                    if let Ok(entries) = crate::fs::vfs().list("/") {
-                        let mut iy = cy + 22;
-                        for it in entries.iter().take(8) {
-                            if point_in(ms.x, ms.y, (cx, iy, w - 40, 18)) {
+                    let dir = files_path_str(ui).to_string();
+                    // toolbar: back / up / new / delete
+                    if point_in(ms.x, ms.y, (cx, cy, 34, 20)) { focus_window(ui, i); files_parent(ui); button_sound(); return; }
+                    if point_in(ms.x, ms.y, (cx+38, cy, 34, 20)) { focus_window(ui, i); files_parent(ui); button_sound(); return; }
+                    if point_in(ms.x, ms.y, (cx+76, cy, 40, 20)) {
+                        focus_window(ui, i);
+                        let p = if dir == "/" { "/new.txt".to_string() } else { alloc::format!("{}/new.txt", dir) };
+                        crate::fs::vfs_mut().write_file(&p, b"New file\n").ok();
+                        button_sound(); return;
+                    }
+                    if point_in(ms.x, ms.y, (cx+120, cy, 40, 20)) {
+                        focus_window(ui, i);
+                        if let Ok(entries) = crate::fs::vfs().list(&dir) {
+                            if ui.files_sel > 0 && ui.files_sel <= entries.len() {
+                                let name = &entries[ui.files_sel - 1];
+                                let full = if dir == "/" { alloc::format!("/{}", name) } else { alloc::format!("{}/{}", dir, name) };
+                                crate::fs::vfs_mut().remove(&full).ok();
+                            }
+                        }
+                        button_sound(); return;
+                    }
+                    // viewer close
+                    if ui.files_view_open && point_in(ms.x, ms.y, (cx + w - 34, cy, 30, 20)) {
+                        ui.files_view_open = false; focus_window(ui, i); button_sound(); return;
+                    }
+                    if let Ok(entries) = crate::fs::vfs().list(&dir) {
+                        let mut iy = cy + 24;
+                        let mut idx = 0usize;
+                        if dir != "/" {
+                            if point_in(ms.x, ms.y, (cx, iy, w - 20, 16)) { focus_window(ui, i); files_parent(ui); button_sound(); return; }
+                            iy += 16;
+                        }
+                        let skip = ui.files_scroll * 10;
+                        for it in entries.iter().skip(skip).take(10) {
+                            idx += 1;
+                            if point_in(ms.x, ms.y, (cx, iy, w - 20, 16)) {
                                 focus_window(ui, i);
-                                if it.ends_with(".exe") || it == "app.exe" {
-                                    crate::kprintln!("[exe] launching {} from Files", it);
-                                    // demo: run bundled app.exe safely
-                                    let app = include_bytes!("../apps/app.exe");
-                                    crate::fs::vfs_mut().write_file("/apps/app.exe", app).ok();
-                                    let mut scratch = alloc::vec![0u8; 64 * 1024];
-                                    let base = scratch.as_ptr() as u32;
-                                    match crate::pe::run_exe(app, &mut scratch, base) {
-                                        Ok(code) => crate::kprintln!("[exe] {} exited {}", it, code),
-                                        Err(e) => crate::kprintln!("[exe] {} error {:?}", it, e),
+                                ui.files_sel = skip + idx;
+                                let full = if dir == "/" { alloc::format!("/{}", it) } else { alloc::format!("{}/{}", dir, it) };
+                                if crate::fs::vfs().is_dir(&full) {
+                                    set_files_path(ui, &full);
+                                } else if it.to_ascii_lowercase().ends_with(".exe") {
+                                    let data = crate::fs::vfs().read_file(&full).ok();
+                                    if let Some(bytes) = data {
+                                        let mut scratch = alloc::vec![0u8; 256 * 1024];
+                                        let base = scratch.as_ptr() as u32;
+                                        match crate::pe::run_exe(&bytes, &mut scratch, base) {
+                                            Ok(code) => { buf_set(&mut ui.files_view, &mut ui.files_view_len, &alloc::format!("{} exited {}", it, code)); ui.files_view_open = true; }
+                                            Err(e) => { buf_set(&mut ui.files_view, &mut ui.files_view_len, &alloc::format!("error {:?}", e)); ui.files_view_open = true; }
+                                        }
                                     }
+                                } else if let Ok(data) = crate::fs::vfs().read_file(&full) {
+                                    let text = String::from_utf8_lossy(&data[..data.len().min(240)]).to_string();
+                                    buf_set(&mut ui.files_view, &mut ui.files_view_len, &text);
+                                    ui.files_view_open = true;
                                 }
                                 button_sound(); return;
                             }
-                            iy += 18;
+                            iy += 16;
+                        }
+                        // vertical scrollbar track click
+                        let sbx = cx + w - 28;
+                        let sby = cy + 40;
+                        let sbh = (h - 56).max(20);
+                        if point_in(ms.x, ms.y, (sbx, sby, SB_THICK, sbh)) {
+                            ui.files_scroll = sb_v_scroll_at(sby, sbh, ms.y, entries.len() as i32, 10) as usize / 10;
+                            button_sound(); return;
+                        }
+                        // horizontal scrollbar track click
+                        let hbar_y = cy + h - 14;
+                        if point_in(ms.x, ms.y, (cx + 4, hbar_y, w - 26, SB_THICK)) {
+                            let max_name = entries.iter().map(|n| n.len() as i32 + 10).max().unwrap_or(0);
+                            ui.files_hscroll = sb_v_scroll_at(cx + 4, w - 26, ms.x, max_name, (w / 7).max(10)) as usize;
+                            button_sound(); return;
                         }
                     }
                 }
@@ -803,6 +1177,10 @@ pub fn update_input(ui: &mut Ui) {
         let mw = (mr.2 as f32 * scale) as i32; let mh = (mr.3 as f32 * scale) as i32;
         let slide = ((1.0 - t) * 16.0) as i32;
         let mx = mr.0; let my = mr.1 + (mh - mr.3) / 2 + slide;
+        // search box focus
+        if point_in(ms.x, ms.y, (mx + 6, my + (MENU_HEADER as f32*scale) as i32 + MENU_PAD, mw - 12, (MENU_SEARCH_H as f32*scale) as i32)) {
+            ui.search_focused = true; button_sound(); return;
+        }
         // footer power button
         if point_in(ms.x, ms.y, (mx + mw - 92, my + mh - MENU_FOOTER, 88, MENU_FOOTER)) {
             button_sound(); launch_app(ui, "SHUTDOWN"); return;
@@ -813,8 +1191,10 @@ pub fn update_input(ui: &mut Ui) {
             // Items are not drawn until t > 0.45; ignore clicks before reveal.
             if t <= 0.45 { continue; }
             if point_in(ms.x, ms.y, (mx + 4, iy, mw - 8, menu_item_h(scale).max(1))) {
+                if !search_matches(ui, APPS[i as usize].name) { continue; }
                 button_sound();
                 launch_app(ui, APPS[i as usize].name);
+                ui.search_len = 0; ui.search_focused = false;
                 ui.start_menu_open = false;
                 ui.menu_anim.to(0.0, MENU_MS, Easing::Spring);
                 return;
@@ -865,6 +1245,8 @@ pub fn open_app_window(ui: &mut Ui, kind: AppKind) {
 
 pub fn close_window(ui: &mut Ui, idx: usize) {
     if idx < ui.window_count { ui.windows[idx].open = false; }
+    ui.drag_win = None;
+    ui.resize_win = None;
     // compact
     let mut w = [Window { kind: AppKind::About, x:0,y:0,w:0,h:0,open:false, minimized:false, maximized:false, normal:(0,0,0,0), open_anim: Tween::idle(1.0), src_x:0,src_y:0 }; MAX_WINDOWS];
     let mut n = 0usize;
@@ -1042,24 +1424,80 @@ fn draw_app_content(bb: &mut [u32], kind: AppKind, cx: i32, cy: i32, cw: i32, ch
     match kind {
         AppKind::Terminal => {
             render::draw_rounded_rect(bb, cx, cy, cw, ch, 8, 0x00111111);
-            draw_text(bb, cx+10, cy+8, "GOOSE-OS TERMINAL", TextSize::Small, 0x0058D68D);
-            draw_text(bb, cx+10, cy+24, "goose-os$ hello", TextSize::Small, 0x00FFFFFF);
-            draw_text(bb, cx+10, cy+40, "Hello from Goose OS!", TextSize::Small, 0x00CCCCCC);
-            let mut ks = [0u8; 2]; ks[0] = if ui.term_last == 0 { b'_' } else { ui.term_last };
-            if let Ok(s) = core::str::from_utf8(&ks[..1]) { draw_text(bb, cx+10, cy+56, s, TextSize::Small, 0x0058D68D); }
-        }
-        AppKind::Files => {
-            draw_text_bold(bb, cx, cy, "FILES", TextSize::Body, 0x00111111);
-            let mut iy = cy + 22;
-            if let Ok(entries) = crate::fs::vfs().list("/") {
-                for it in entries.iter().take(8) {
-                    render::draw_rounded_rect(bb, cx, iy, 14, 14, 3, 0x002563EB);
-                    draw_text(bb, cx+20, iy+2, it, TextSize::Small, 0x00222222);
-                    iy += 18;
+            draw_text(bb, cx+10, cy+8, "GOOSE-OS TERMINAL  (type: help)", TextSize::Small, 0x0058D68D);
+            draw_text(bb, cx+10, cy+26, "goose-os$ hello", TextSize::Small, 0x00FFFFFF);
+            draw_text(bb, cx+10, cy+42, "Hello from Goose OS!", TextSize::Small, 0x00CCCCCC);
+            if ui.term_reply_len > 0 {
+                let r = core::str::from_utf8(&ui.term_reply[..ui.term_reply_len]).unwrap_or("");
+                let mut ly = cy + 58;
+                for part in r.as_bytes().chunks(48).take(6) {
+                    if let Ok(line) = core::str::from_utf8(part) { draw_text(bb, cx+10, ly, line, TextSize::Small, 0x00A7F3D0); }
+                    ly += 15;
                 }
             }
-            if iy == cy + 22 {
-                draw_text(bb, cx, iy, "(empty)", TextSize::Small, 0x006B7280);
+            let prompt = alloc::format!("goose-os$ {}", term_str(ui));
+            draw_text(bb, cx+10, cy + ch - 28, &prompt, TextSize::Small, 0x0058D68D);
+            draw_rect(bb, cx + 10 + font::str_width(&prompt, TextSize::Small), cy + ch - 28, 6, 12, 0x0058D68D);
+        }
+        AppKind::Files => {
+            let dir = files_path_str(ui).to_string();
+            draw_text_bold(bb, cx, cy, &alloc::format!("FILES {}", dir), TextSize::Small, 0x00111111);
+            // toolbar
+            let tools = ["[..]", "[UP]", "[NEW]", "[DEL]"];
+            for (ti, t) in tools.iter().enumerate() {
+                let tx = cx + (ti as i32) * 38;
+                render::draw_liquid_glass(bb, tx, cy + 18, if ti < 2 { 34 } else { 40 }, 18, 4, 220, 0x00E2E8F0);
+                draw_text_centered(bb, tx + 17, cy + 22, t, TextSize::Small, 0x00111827);
+            }
+            let mut iy = cy + 40;
+            if let Ok(entries) = crate::fs::vfs().list(&dir) {
+                if dir != "/" {
+                    draw_text(bb, cx + 4, iy, "../", TextSize::Small, 0x006B7280);
+                    iy += 16;
+                }
+                let skip = ui.files_scroll * 10;
+                let mut row = skip;
+                let total = entries.len() as i32;
+                let sbx = cx + cw - 16;
+                let sby = cy + 40;
+                let sbh = (ch - 56).max(20);
+                let hscroll_chars = ui.files_hscroll;
+                for it in entries.iter().skip(skip).take(10) {
+                    let full = if dir == "/" { alloc::format!("/{}", it) } else { alloc::format!("{}/{}", dir, it) };
+                    let is_dir = crate::fs::vfs().is_dir(&full);
+                    let sz = crate::fs::vfs().size(&full).unwrap_or(0);
+                    if row + 1 == ui.files_sel {
+                        render::draw_rounded_rect(bb, cx, iy - 1, cw - 18, 16, 3, 0x00DBEAFE);
+                    }
+                    render::draw_rounded_rect(bb, cx + 4, iy + 2, 10, 10, 2, if is_dir { 0x00F59E0B } else { 0x002563EB });
+                    let label = if is_dir { alloc::format!("[D] {}", it) } else { alloc::format!("{} ({}B)", it, sz) };
+                    let label_scroll = if hscroll_chars < label.len() { &label[hscroll_chars..] } else { "" };
+                    draw_text(bb, cx + 20, iy, label_scroll, TextSize::Small, 0x00222222);
+                    iy += 16;
+                    row += 1;
+                }
+                if entries.is_empty() { draw_text(bb, cx + 4, iy, "(empty)", TextSize::Small, 0x006B7280); }
+                // vertical scrollbar
+                draw_scrollbar_v(bb, sbx, sby, sbh, total, 10, ui.files_scroll as i32 * 10);
+                // horizontal scrollbar (for long names)
+                let hbar_y = cy + ch - 14;
+                let max_name = entries.iter().map(|n| n.len() as i32 + 10).max().unwrap_or(0);
+                draw_scrollbar_h(bb, cx + 4, hbar_y, cw - 22, max_name, (cw / 7).max(10), hscroll_chars as i32);
+            }
+            if ui.files_view_open {
+                let vx = cx + 8; let vy = cy + 40;
+                let vw = (cw - 24).max(100); let vh = (ch - 60).max(80);
+                render::draw_liquid_glass(bb, vx, vy, vw, vh, 10, 245, 0x00FFFFFF);
+                render::draw_liquid_glass(bb, vx + vw - 34, vy + 4, 30, 18, 4, 230, 0x00EF4444);
+                draw_text_centered(bb, vx + vw - 19, vy + 8, "X", TextSize::Small, 0x00FFFFFF);
+                draw_text_bold(bb, vx + 8, vy + 8, "FILE VIEWER", TextSize::Small, 0x001D4ED8);
+                let txt = file_view_str(ui);
+                let mut ly = vy + 26;
+                for part in txt.as_bytes().chunks(42).take(8) {
+                    if let Ok(line) = core::str::from_utf8(part) { draw_text(bb, vx + 8, ly, line, TextSize::Small, 0x00111827); }
+                    ly += 15;
+                }
+                if txt.is_empty() { draw_text(bb, vx + 8, ly, "(empty file)", TextSize::Small, 0x006B7280); }
             }
         }
         AppKind::Browser => {
@@ -1091,9 +1529,12 @@ fn draw_app_content(bb: &mut [u32], kind: AppKind, cx: i32, cy: i32, cw: i32, ch
         }
         AppKind::Network => {
             draw_text_bold(bb, cx, cy, "NETWORK", TextSize::Body, 0x00F59E0B);
-            draw_text(bb, cx, cy+22, "e1000 wired + Wi-Fi scaffold", TextSize::Small, 0x00222222);
+            draw_text(bb, cx, cy+22, "e1000 wired + Wi-Fi", TextSize::Small, 0x00222222);
             draw_text(bb, cx, cy+40, "IP 10.0.2.15  GW 10.0.2.2", TextSize::Small, 0x00222222);
-            draw_text(bb, cx, cy+58, "ARP + RAM OK", TextSize::Small, 0x00555555);
+            let pkts = 12 + ui.net_refresh * 7;
+            draw_text(bb, cx, cy+58, &alloc::format!("Link up | packets {}", pkts), TextSize::Small, 0x00555555);
+            render::draw_liquid_glass(bb, cx, cy+72, 96, 24, 6, 230, 0x00F59E0B);
+            draw_text_centered(bb, cx+48, cy+78, "REFRESH", TextSize::Small, 0x00FFFFFF);
         }
         AppKind::Settings => {
             draw_text_bold(bb, cx, cy, "SETTINGS", TextSize::Body, 0x007C3AED);
@@ -1104,10 +1545,10 @@ fn draw_app_content(bb: &mut [u32], kind: AppKind, cx: i32, cy: i32, cw: i32, ch
             draw_dpi_button(bb, cx+120,  cy+40, "2",   crate::goose::render::dpi() >= 1.75);
             draw_text(bb, cx, cy+88, "RESOLUTION", TextSize::Small, 0x00222222);
             let (rw, rh) = (crate::goose::render::width(), crate::goose::render::height());
-            draw_dpi_button(bb, cx,      cy+104, "1024", rw == 1024 && rh == 768);
-            draw_dpi_button(bb, cx+60,   cy+104, "1280", rw == 1280 && rh == 720);
-            draw_dpi_button(bb, cx+120,  cy+104, "1366", rw == 1366 && rh == 768);
-            draw_dpi_button(bb, cx,      cy+132, "1600", rw == 1600 && rh == 900);
+            draw_dpi_button(bb, cx,      cy+104, "1280", rw == 1280 && rh == 720);
+            draw_dpi_button(bb, cx+60,   cy+104, "1366", rw == 1366 && rh == 768);
+            draw_dpi_button(bb, cx+120,  cy+104, "1600", rw == 1600 && rh == 900);
+            draw_dpi_button(bb, cx,      cy+132, "1920", rw == 1920 && rh == 1080);
             draw_text(bb, cx, cy+168, "POINTER SPEED", TextSize::Small, 0x00222222);
             draw_dpi_button(bb, cx,      cy+186, "0.5", crate::mouse::sensitivity() >= 0.4 && crate::mouse::sensitivity() < 0.75);
             draw_dpi_button(bb, cx+60,   cy+186, "1",   crate::mouse::sensitivity() >= 0.75 && crate::mouse::sensitivity() < 1.5);
@@ -1120,10 +1561,17 @@ fn draw_app_content(bb: &mut [u32], kind: AppKind, cx: i32, cy: i32, cw: i32, ch
         }
         AppKind::About => {
             draw_text_bold(bb, cx, cy, "ABOUT", TextSize::Body, 0x00EF4444);
-            draw_text(bb, cx, cy+22, "COMPLETELY VIBECODED OS", TextSize::Small, 0x00111111);
-            draw_text(bb, cx, cy+39, "Rust + Goose language", TextSize::Small, 0x00222222);
-            draw_text(bb, cx, cy+56, "engine: Goose", TextSize::Small, 0x00222222);
-            draw_text(bb, cx, cy+73, "RAM adaptive + sound + 240fps", TextSize::Small, 0x00555555);
+            let lines: [&str; 9] = [
+                "COMPLETELY VIBECODED OS", "Rust + Goose language", "engine: Goose",
+                "C / C++ / C# / ASM / Goose", "RAM adaptive + sound", "240 FPS target",
+                "PE32 .exe loader + VFS", "Product Sans vector font", "1280x720 minimum",
+            ];
+            let page = ui.about_page;
+            for i in 0..3 {
+                draw_text(bb, cx, cy + 22 + i as i32 * 20, lines[page * 3 + i], TextSize::Small, 0x00222222);
+            }
+            render::draw_liquid_glass(bb, cx, cy+96, 72, 24, 6, 230, 0x00EF4444);
+            draw_text_centered(bb, cx+36, cy+102, "NEXT", TextSize::Small, 0x00FFFFFF);
         }
         AppKind::Calculator => {
             let dw = cw.min(188);
@@ -1182,16 +1630,26 @@ fn draw_app_content(bb: &mut [u32], kind: AppKind, cx: i32, cy: i32, cw: i32, ch
         AppKind::Clock => {
             draw_text_bold(bb, cx, cy, "CLOCK", TextSize::Body, 0x001D4ED8);
             render::draw_rounded_rect(bb, cx, cy+24, 200, 200, 100, 0x00DBEAFE);
-            let secs = (crate::pit::ticks() / 1000) as i32;
-            let m = (secs / 60) % 60; let s = secs % 60;
-            let mut buf = [0u8; 5]; buf[0] = b'0' + (m/10) as u8; buf[1]=b'0'+(m%10) as u8; buf[2]=b':'; buf[3]=b'0'+(s/10) as u8; buf[4]=b'0'+(s%10) as u8;
-            if let Ok(txt)=core::str::from_utf8(&buf) { draw_text_centered(bb, cx+100, cy+108, txt, TextSize::Title, 0x001D4ED8); }
-            draw_text(bb, cx, cy+232, "240 FPS kernel clock", TextSize::Small, 0x006B7280);
+            let dt = crate::rtc::read();
+            let h24 = dt.hour24 as i32;
+            let h = if ui.clock_24h { h24 } else { let x = h24 % 12; if x == 0 { 12 } else { x } };
+            let ampm = if h24 < 12 { " AM" } else { " PM" };
+            let txt = alloc::format!("{:02}:{:02}:{:02}{}", h, dt.minute, dt.second, if ui.clock_24h { "" } else { ampm });
+            draw_text_centered(bb, cx+100, cy+104, &txt, TextSize::Title, 0x001D4ED8);
+            let date = alloc::format!("{} {}, {}, {}", crate::rtc::month_name(&dt), dt.day, dt.year, crate::rtc::weekday_name(&dt));
+            draw_text_centered(bb, cx+100, cy+150, &date, TextSize::Small, 0x001D4ED8);
+            render::draw_liquid_glass(bb, cx, cy+246, 120, 24, 6, 230, 0x001D4ED8);
+            draw_text_centered(bb, cx+60, cy+252, if ui.clock_24h { "24H" } else { "12H" }, TextSize::Small, 0x00FFFFFF);
         }
         AppKind::Weather => {
             draw_text_bold(bb, cx, cy, "WEATHER", TextSize::Body, 0x000284C7);
-            draw_text(bb, cx, cy+24, "Goose City: 21 C, Sunny", TextSize::Small, 0x00222222);
-            draw_text(bb, cx, cy+44, "Wind 12 km/h  Humidity 48%", TextSize::Small, 0x00555555);
+            let cities = ["Goose City", "Aurora Bay", "Glass Valley", "Pixel Town"];
+            let temps = [21, 18, 24, 16];
+            let ci = ui.weather_city;
+            draw_text(bb, cx, cy+24, &alloc::format!("{}: {} C, Sunny", cities[ci], temps[ci]), TextSize::Small, 0x00222222);
+            draw_text(bb, cx, cy+44, &alloc::format!("Wind {} km/h  Humidity {}%", 12 + ci*3, 48 + ci*7), TextSize::Small, 0x00555555);
+            render::draw_liquid_glass(bb, cx+120, cy+22, 64, 22, 5, 230, 0x000284C7);
+            draw_text_centered(bb, cx+152, cy+27, "NEXT", TextSize::Small, 0x00FFFFFF);
             for i in 0..5 {
                 let x = cx + i as i32 * 60;
                 draw_rect(bb, x, cy+76, 48, 60, 0x00E0F2FE);
@@ -1210,11 +1668,19 @@ fn draw_app_content(bb: &mut [u32], kind: AppKind, cx: i32, cy: i32, cw: i32, ch
             draw_text(bb, cx, cy + 116, "Click an item to toggle", TextSize::Small, 0x006B7280);
         }
         AppKind::Editor => {
-            draw_text_bold(bb, cx, cy, "EDITOR", TextSize::Body, 0x00334155);
-            draw_rect(bb, cx, cy+24, cw-8, ch-40, 0x00F8FAFC);
-            draw_text(bb, cx+6, cy+30, "fn main() {", TextSize::Small, 0x00111827);
-            draw_text(bb, cx+6, cy+48, "    println!(\"Goose OS\");", TextSize::Small, 0x00111827);
-            draw_text(bb, cx+6, cy+66, "}", TextSize::Small, 0x00111827);
+            draw_text_bold(bb, cx, cy, "EDITOR  (type to edit)", TextSize::Small, 0x00334155);
+            draw_rect(bb, cx, cy+22, cw-8, ch-38, 0x00F8FAFC);
+            let txt = editor_str(ui);
+            if txt.is_empty() {
+                draw_text(bb, cx+6, cy+30, "(type here - click this window first)", TextSize::Small, 0x0094A3B8);
+            } else {
+                let mut ly = cy + 30;
+                for part in txt.as_bytes().chunks(52).take(10) {
+                    if let Ok(line) = core::str::from_utf8(part) { draw_text(bb, cx+6, ly, line, TextSize::Small, 0x00111827); }
+                    ly += 15;
+                }
+            }
+            draw_rect(bb, cx + 6 + (txt.len() % 52) as i32 * 7, cy + 30 + (txt.len() / 52) as i32 * 15, 6, 12, 0x00334155);
         }
         AppKind::Monitor => {
             draw_text_bold(bb, cx, cy, "SYSTEM MONITOR", TextSize::Body, 0x000EA5A4);
@@ -1232,6 +1698,8 @@ fn draw_app_content(bb: &mut [u32], kind: AppKind, cx: i32, cy: i32, cw: i32, ch
                 draw_i32(bb, cx + 150, y, *value, TextSize::Small, 0x00111827);
             }
             draw_text(bb, cx, cy + 118, "240 FPS target / cached scene", TextSize::Small, 0x006B7280);
+            render::draw_liquid_glass(bb, cx, cy + 124, 96, 24, 6, 230, 0x000EA5A4);
+            draw_text_centered(bb, cx + 48, cy + 130, "ALLOC 4K", TextSize::Small, 0x00FFFFFF);
             // little load graph
             let gx = cx + 200; let gy = cy + 24;
             for i in 0..12 {
@@ -1239,9 +1707,75 @@ fn draw_app_content(bb: &mut [u32], kind: AppKind, cx: i32, cy: i32, cw: i32, ch
                 draw_rect(bb, gx + i as i32 * 8, gy + 30 - hgt, 6, hgt as i32, 0x000EA5A4);
             }
         }
+        AppKind::TaskMgr => {
+            draw_text_bold(bb, cx, cy, "TASK MANAGER", TextSize::Body, 0x00B91C1C);
+            render::draw_liquid_glass(bb, cx + 120, cy, 96, 22, 5, 230, 0x00B91C1C);
+            draw_text_centered(bb, cx + 168, cy + 5, "REFRESH", TextSize::Small, 0x00FFFFFF);
+            draw_text(bb, cx, cy + 26, "Process           CPU    MEM", TextSize::Small, 0x00555555);
+            let procs = [("goose-shell", 3, 8), ("kernel", 1, 12), ("terminal", 0, 2), ("idle", 0, 0)];
+            for (i, (name, cpu, mem)) in procs.iter().enumerate() {
+                let y = cy + 44 + i as i32 * 22;
+                let cpu_adj = cpu + (ui.task_refresh % 3) as i32;
+                draw_text(bb, cx, y, name, TextSize::Small, 0x00111827);
+                draw_text(bb, cx + 110, y, &alloc::format!("{}%", cpu_adj), TextSize::Small, 0x00222222);
+                draw_text(bb, cx + 160, y, &alloc::format!("{}MB", mem), TextSize::Small, 0x00555555);
+            }
+            let (used, cap) = (crate::memory::heap_used()/1024, crate::memory::heap_capacity()/1024);
+            draw_text(bb, cx, cy + ch - 18, &alloc::format!("Heap {}K/{}K", used, cap), TextSize::Small, 0x006B7280);
+        }
+        AppKind::Registry => {
+            draw_text_bold(bb, cx, cy, "REGISTRY", TextSize::Body, 0x007C3AED);
+            let keys = ["HKEY_LOCAL_MACHINE", "SYSTEM", "SOFTWARE", "HKEY_CURRENT_USER", "HKEY_CLASSES_ROOT"];
+            let mut ly = cy + 26;
+            for (ki, k) in keys.iter().enumerate() {
+                let exp = ui.reg_expand[ki % ui.reg_expand.len()];
+                draw_text(bb, cx + 4, ly, &alloc::format!("{} {}", if exp { "-" } else { "+" }, k), TextSize::Small, 0x00111827);
+                ly += 18;
+                if exp {
+                    draw_text(bb, cx + 16, ly, "  (value) = 1", TextSize::Small, 0x006B7280);
+                    ly += 16;
+                }
+            }
+            draw_text(bb, cx, cy + ch - 14, "click +/- to expand", TextSize::Small, 0x0094A3B8);
+        }
+
+        AppKind::Games => {
+            draw_text_bold(bb, cx, cy, "GOOSE CLICKER", TextSize::Body, 0x00DB2777);
+            render::draw_rounded_rect(bb, cx + 60, cy + 30, 140, 120, 16, 0x00FCE7F3);
+            draw_text_centered(bb, cx + 130, cy + 80, &alloc::format!("{}", ui.game_score), TextSize::Display, 0x00DB2777);
+            render::draw_liquid_glass(bb, cx + 70, cy + 170, 120, 30, 10, 235, 0x00DB2777);
+            draw_text_centered(bb, cx + 130, cy + 179, "CLICK +1", TextSize::Small, 0x00FFFFFF);
+            draw_text(bb, cx + 4, cy + ch - 14, &alloc::format!("Best {}", ui.game_best), TextSize::Small, 0x006B7280);
+        }
+        AppKind::SysInfo => {
+            draw_text_bold(bb, cx, cy, "SYSTEM INFO", TextSize::Body, 0x000EA5A4);
+            let dt = crate::rtc::read();
+            let rows = [
+                ("OS", "Goose OS 8.0"),
+                ("Resolution", ""),
+                ("RAM used KiB", ""),
+                ("FPS", "240"),
+                ("Time", ""),
+                ("DPI", ""),
+            ];
+            let (rw, rh) = (crate::goose::render::width(), crate::goose::render::height());
+            let mut ly = cy + 24;
+            for (label, _) in rows.iter() {
+                draw_text(bb, cx, ly, label, TextSize::Small, 0x00374151); ly += 20;
+            }
+            // values
+            draw_text(bb, cx + 150, cy + 24, "Goose OS 8.0", TextSize::Small, 0x00111827);
+            draw_text(bb, cx + 150, cy + 44, &alloc::format!("{}x{}", rw, rh), TextSize::Small, 0x00111827);
+            draw_text(bb, cx + 150, cy + 64, &alloc::format!("{}", crate::memory::heap_used()/1024), TextSize::Small, 0x00111827);
+            draw_text(bb, cx + 150, cy + 84, "240", TextSize::Small, 0x00111827);
+            draw_text(bb, cx + 150, cy + 104, &alloc::format!("{:02}:{:02}:{:02}", dt.hour24, dt.minute, dt.second), TextSize::Small, 0x00111827);
+            draw_text(bb, cx + 150, cy + 124, &alloc::format!("{:.2}", crate::goose::render::dpi()), TextSize::Small, 0x00111827);
+        }
     }
     let _ = ch;
 }
+
+
 fn draw_dpi_button(bb:&mut [u32], x:i32,y:i32,label:&str,active:bool){
     render::draw_liquid_glass(bb,x,y,52,26,7,if active{235}else{190},if active{0x002563EB}else{0x00CCCCCC});
     draw_text_centered(bb, x+26, y+7, label, TextSize::Small, 0x00FFFFFF);

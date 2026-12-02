@@ -38,7 +38,10 @@ case "$BACKEND" in
   gtk|sdl) WC="window-close=on" ;;
   *)       WC="" ;;
 esac
+# GTK zoom-to-fit can desync absolute tablet coords from window pixels on
+# fractional host scaling. Turn it OFF for GTK; keep it for sdl/cocoa.
 ZOOM="zoom-to-fit=on"
+[ "$BACKEND" = "gtk" ] && ZOOM="zoom-to-fit=off"
 SHOW="show-cursor=off"
 DISPLAY_OPTS="$BACKEND"
 [ -n "$WC" ]   && DISPLAY_OPTS="$DISPLAY_OPTS,$WC"
@@ -51,12 +54,24 @@ VGA_DEV="${VGA:-std}"
 TABLET="${TABLET:-${VIRTIO_TABLET:+virtio}}"
 TABLET="${TABLET:-${USB_TABLET:+usb}}"
 TABLET="${TABLET:-virtio}"
-case "$TABLET" in
+# case-insensitive + 'tablet=' alias: tablet=none disables tablets (PS/2 mouse)
+TABLET_LC=$(printf '%s' "$TABLET" | tr '[:upper:]' '[:lower:]')
+case "$TABLET_LC" in
   virtio) TABLET_DEV="-device virtio-tablet-pci" ;;
   usb)    TABLET_DEV="-usb -device usb-tablet" ;;
+  xhci)   TABLET_DEV="-device qemu-xhci -device usb-tablet" ;;
   none|"") TABLET_DEV="" ;;
   *)      TABLET_DEV="-device $TABLET" ;;
 esac
+# Fixed tablet offset calibration (render pixels): TABLET_DX=8 TABLET_DY=-4
+if [ -n "$TABLET_DX" ]; then
+  if [ "${TABLET_DX#-}" != "$TABLET_DX" ]; then APPEND_TABLET="$APPEND_TABLET tsx=- tsx=${TABLET_DX#-}";
+  else APPEND_TABLET="$APPEND_TABLET tsx=$TABLET_DX"; fi
+fi
+if [ -n "$TABLET_DY" ]; then
+  if [ "${TABLET_DY#-}" != "$TABLET_DY" ]; then APPEND_TABLET="$APPEND_TABLET tsy=- tsy=${TABLET_DY#-}";
+  else APPEND_TABLET="$APPEND_TABLET tsy=$TABLET_DY"; fi
+fi
 
 # accelerator: **KVM is Linux-only**; macOS -> HVF; else TCG software
 ACCEL=""
@@ -72,6 +87,7 @@ APPEND=""
 [ -n "$DPI" ] && APPEND="$APPEND dpi=$DPI"
 RES="${RES:-1280x720}"
 [ -n "$RES" ] && APPEND="$APPEND res=$RES"
+[ -n "$APPEND_TABLET" ] && APPEND="$APPEND$APPEND_TABLET"
 
 # ISO vs raw kernel
 case "$IMG" in
@@ -93,11 +109,23 @@ fi
 
 MEM="${MEM:-${RAM:-100M}}"
 
-exec qemu-system-i386 $BOOT \
-  -m "$MEM" \
-  -vga "$VGA_DEV" \
-  -display "$DISPLAY_OPTS" -k en-us -machine usb=on ${ACCEL} \
-  -serial stdio \
-  -audiodev "${AUDIODEV:-none},id=a0" -device AC97,audiodev=a0 -machine pcspk-audiodev=a0 \
-  -netdev user,id=n0 -device e1000,netdev=n0 $TABLET_DEV \
-  -no-reboot "$@"
+QEMU_BIN="${QEMU_BIN:-qemu-system-i386}"
+QEMU_COMMON="-m $MEM -vga $VGA_DEV -display $DISPLAY_OPTS -k en-us -machine usb=on ${ACCEL} -serial stdio -audiodev ${AUDIODEV:-none},id=a0 -device AC97,audiodev=a0 -machine pcspk-audiodev=a0 -netdev user,id=n0 -device e1000,netdev=n0 -no-reboot"
+
+if [ "${TABLET_LC}" = "none" ] || [ -z "$TABLET_DEV" ]; then
+    # pure PS/2: no virtio/usb tablet (avoids QEMU virtio quirks)
+    exec $QEMU_BIN $BOOT $QEMU_COMMON "$@"
+fi
+
+ERRFILE=$(mktemp); trap 'rm -f "$ERRFILE"' EXIT
+$QEMU_BIN $BOOT $QEMU_COMMON $TABLET_DEV "$@" 2>"$ERRFILE"
+rc=$?
+[ -s "$ERRFILE" ] && cat "$ERRFILE" >&2
+if [ $rc -ne 0 ] && [ -n "$TABLET_DEV" ]; then
+    if grep -qiE "indirect buffer table|virtio|failed to get.*lock" "$ERRFILE" 2>/dev/null; then
+        echo "[run.sh] QEMU virtio error; retrying without tablet (TABLET=none)..." >&2
+        exec $QEMU_BIN $BOOT $QEMU_COMMON "$@"
+    fi
+    exit $rc
+fi
+exit $rc

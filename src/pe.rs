@@ -290,9 +290,11 @@ pub fn run_exe(image: &[u8], scratch: &mut [u8], loaded_base: u32) -> Result<i32
     if img.is_pe32_plus { return Err(PeError::Unsupported); } // i386 PE32 only
     let need = img.size_of_image as usize;
     if need > scratch.len() { return Err(PeError::TooLarge); }
-    load_sections(&img, image, &mut scratch[..need], loaded_base)?;
-    // Native Goose convention: entry point IS `goose_app_main` for our apps,
-    // else call PE entry (which may use the Win32 shims).
+    let out = &mut scratch[..need];
+    load_sections(&img, image, out, loaded_base)?;
+    resolve_imports(&img, out)?;
+    apply_relocations(&img, out, loaded_base)?;
+    crate::kprintln!("[pe] loaded {} bytes entry={:#x} base={:#x}", need, img.entry_rva, loaded_base);
     let entry = loaded_base.wrapping_add(img.entry_rva) as *const ();
     let f: GooseAppMain = unsafe { core::mem::transmute(entry) };
     let code = f();

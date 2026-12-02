@@ -34,6 +34,10 @@ static mut SENSITIVITY: f32 = 1.0;
 /// relative deltas from QEMU's *other* pointer device. Applying them fights
 /// the absolute coordinates and randomly clamps the cursor to a corner.
 static mut ABSOLUTE_MODE: bool = false;
+/// Fixed calibration offset (in render pixels) for absolute tablets whose
+/// reported coordinates are shifted by window decorations / host scaling.
+static mut ABS_OFF_X: i32 = 0;
+static mut ABS_OFF_Y: i32 = 0;
 
 // ---- i8042 ----------------------------------------------------------------
 
@@ -78,6 +82,24 @@ pub fn init(screen_w: i32, screen_h: i32) {
 pub fn on_interrupt() {
     unsafe {
         let byte = inb(DATA);
+        handle_byte(byte);
+    }
+}
+
+pub fn poll() {
+    unsafe {
+        for _ in 0..16 {
+            let status = inb(CMD);
+            if status & STATUS_OBF == 0 { break; }
+            if status & STATUS_AUX == 0 { break; }
+            let byte = inb(DATA);
+            handle_byte(byte);
+        }
+    }
+}
+
+unsafe fn handle_byte(byte: u8) {
+    unsafe {
         // Drain the i8042, but never let relative deltas move an absolute cursor.
         if ABSOLUTE_MODE { return; }
         // We only want aux data on IRQ12; ignore keyboard byte on shared line.
@@ -142,7 +164,19 @@ pub fn screen() -> (i32, i32) { unsafe { (SCREEN_W, SCREEN_H) } }
 
 // ---- absolute (usb-tablet) ------------------------------------------------
 
-pub fn set_absolute(ax: i32, ay: i32) { unsafe { let s=&mut*core::ptr::addr_of_mut!(STATE); s.x=ax.clamp(0,SCREEN_W-1); s.y=ay.clamp(0,SCREEN_H-1); ACC_X=0.0; ACC_Y=0.0; } }
+pub fn set_absolute(ax: i32, ay: i32) {
+    unsafe {
+        let s = &mut *core::ptr::addr_of_mut!(STATE);
+        let x = ax.wrapping_add(ABS_OFF_X).clamp(0, SCREEN_W - 1);
+        let y = ay.wrapping_add(ABS_OFF_Y).clamp(0, SCREEN_H - 1);
+        s.x = x; s.y = y;
+        ACC_X = 0.0; ACC_Y = 0.0;
+    }
+}
+/// Fixed calibration offset for absolute tablets (render pixels).
+pub fn set_absolute_offset(dx: i32, dy: i32) {
+    unsafe { ABS_OFF_X = dx; ABS_OFF_Y = dy; }
+}
 /// Ignore PS/2 relative packets while an absolute tablet supplies coordinates.
 pub fn set_absolute_mode(on: bool) { unsafe { ABSOLUTE_MODE = on; ACC_X = 0.0; ACC_Y = 0.0; } }
 pub fn set_buttons(left: bool, right: bool, middle: bool) { unsafe { let s=&mut*core::ptr::addr_of_mut!(STATE); let p=s.left; s.left=left; s.right=right; s.middle=middle; if left&&!p {s.left_click=true;} if !left&&p {s.left_release=true;} } }
