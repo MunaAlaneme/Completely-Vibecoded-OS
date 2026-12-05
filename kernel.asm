@@ -21,8 +21,8 @@ section .multiboot align=4
     dd 0            ; bss_end_addr
     dd 0            ; entry_addr
     dd 0            ; mode_type: linear graphics
-    dd 1280         ; width
-    dd 720          ; height
+    dd 1920         ; width
+    dd 1080         ; height
     dd 32           ; depth
 
 section .bss align=16

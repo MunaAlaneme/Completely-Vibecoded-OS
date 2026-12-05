@@ -9,8 +9,8 @@
 
 use alloc::vec::Vec;
 
-pub const DEFAULT_W: usize = 1280;
-pub const DEFAULT_H: usize = 720;
+pub const DEFAULT_W: usize = 1920;
+pub const DEFAULT_H: usize = 1080;
 /// Logical resolution never drops below the Windows-11-style baseline.
 pub const MIN_W: usize = 1280;
 pub const MIN_H: usize = 720;
@@ -87,26 +87,50 @@ pub fn set_hw_resolution(fb_width: usize, fb_height: usize, pitch_px: usize) {
 /// **Resizable**: any size; realloc + rebuild gradient; clamp mouse.
 pub fn set_resolution(w: usize, h: usize) {
     let w = w.max(MIN_W); let h = h.max(MIN_H);
+    set_resolution_raw(w, h);
+}
+
+/// Logical resolution without the minimum clamp (used by DPI scaling so
+/// 1920x1080 @ 2x can render at 960x540 and scale up 2x to hardware).
+pub fn set_resolution_raw(w: usize, h: usize) {
+    let w = w.max(1); let h = h.max(1);
+    // No-op if unchanged AND buffers already sized: avoids full realloc +
+    // gradient rebuild + redraw. But never skip initial allocation.
+    let need = w.saturating_mul(h);
+    unsafe {
+        let r = &*core::ptr::addr_of!(RENDERER);
+        let sized = core::ptr::addr_of!(BACKBUFFER).read().len() >= need
+            && core::ptr::addr_of!(GRADIENT).read().len() >= need
+            && core::ptr::addr_of!(BLURRED).read().len() >= need;
+        if r.width == w && r.height == h && sized { return; }
+    }
     unsafe {
         let r = core::ptr::addr_of_mut!(RENDERER); (*r).width = w; (*r).height = h;
         let n = w.saturating_mul(h);
-        let bb = &mut *core::ptr::addr_of_mut!(BACKBUFFER); bb.clear(); bb.resize(n, 0);
-        let g = &mut *core::ptr::addr_of_mut!(GRADIENT); g.clear(); g.resize(n, 0);
-        let b = &mut *core::ptr::addr_of_mut!(BLURRED); b.clear(); b.resize(n, 0);
-        let s = &mut *core::ptr::addr_of_mut!(SHADOW); s.clear(); s.resize(n, 0);
+        // Reuse buffers when capacity already suffices; only grow when needed.
+        let bb = &mut *core::ptr::addr_of_mut!(BACKBUFFER); if bb.len() < n { bb.resize(n, 0); }
+        let g = &mut *core::ptr::addr_of_mut!(GRADIENT); if g.len() < n { g.resize(n, 0); }
+        let b = &mut *core::ptr::addr_of_mut!(BLURRED); if b.len() < n { b.resize(n, 0); }
+        let s = &mut *core::ptr::addr_of_mut!(SHADOW); if s.len() < n { s.resize(n, 0); }
         GENERATION = GENERATION.wrapping_add(1);
         crate::goose::cursor::clear_live();
     }
     rebuild_gradient();
     crate::mouse::set_screen(w as i32, h as i32);
+    unsafe {
+        let glen = core::ptr::addr_of!(GRADIENT).read().len();
+        let blen = core::ptr::addr_of!(BACKBUFFER).read().len();
+    }
 }
 
 /// **DPI**: render at hardware/dpi, scale on `present`. Reads hw before mutating.
 pub fn set_dpi(scale: f32) {
     let sc = if scale < 0.25 { 0.25 } else { scale };
-    let (fw, fh) = { let r = renderer(); (r.fb_width, r.fb_height) };
+    let r = renderer();
+    if r.dpi_scale == sc { return; }                 // already at this DPI
+    let (fw, fh) = (r.fb_width, r.fb_height);
     unsafe { (*core::ptr::addr_of_mut!(RENDERER)).dpi_scale = sc; }
-    set_resolution(((fw as f32 / sc) as usize).max(1), ((fh as f32 / sc) as usize).max(1));
+    set_resolution_raw(((fw as f32 / sc) as usize).max(1), ((fh as f32 / sc) as usize).max(1));
 }
 pub fn auto_dpi() {
     let r = renderer();
@@ -135,6 +159,15 @@ pub fn alpha_blend(fg: u32, bg: u32, alpha: u8) -> u32 {
 
 // ---- background -----------------------------------------------------------
 
+/// Sample the embedded Win11-SE wallpaper (nearest-neighbor scale).
+fn wallpaper_pixel(x: usize, y: usize, sw: usize, sh: usize) -> u32 {
+    use crate::wallpaper_generated::{WALLPAPER, WP_W, WP_H};
+    let sx = (x * WP_W / sw.max(1)).min(WP_W - 1);
+    let sy = (y * WP_H / sh.max(1)).min(WP_H - 1);
+    WALLPAPER[sy * WP_W + sx]
+}
+
+#[allow(dead_code)]
 fn gradient_pixel(x: usize, y: usize, sw: usize, sh: usize) -> u32 {
     let sh1 = sh.max(1) as i32; let sw1 = sw.max(1) as i32;
     let xf = x as i32; let yf = y as i32;
@@ -179,7 +212,7 @@ pub fn rebuild_gradient() {
     unsafe {
         let g = &mut *core::ptr::addr_of_mut!(GRADIENT);
         if g.len() < n { g.resize(n, 0); }
-        for y in 0..sh { for x in 0..sw { g[y * sw + x] = gradient_pixel(x, y, sw, sh); } }
+        for y in 0..sh { for x in 0..sw { g[y * sw + x] = wallpaper_pixel(x, y, sw, sh); } }
 
         let tmp = &mut *core::ptr::addr_of_mut!(BLUR_SRC);
         if tmp.len() < n { tmp.resize(n, 0); }
@@ -244,8 +277,14 @@ extern "C" {
 pub fn draw_rect(buf: &mut [u32], x: i32, y: i32, w: i32, h: i32, color: u32) {
     let sw = width() as i32; let sh = height() as i32; let stride = width();
     if stride == 0 || w <= 0 || h <= 0 { return; }
-    // Assembly implementation (32-bit x86, src/asm/ui.s): clipped fill.
-    unsafe { asm_fill_rect(buf.as_mut_ptr(), stride as i32, sw, sh, x, y, w, h, color); }
+    let x0 = x.max(0); let y0 = y.max(0); let x1 = (x + w).min(sw); let y1 = (y + h).min(sh);
+    let mut row = y0;
+    while row < y1 {
+        let ro = row as usize * stride;
+        let mut col = x0;
+        while col < x1 { let idx = ro + col as usize; if idx < buf.len() { buf[idx] = color; } col += 1; }
+        row += 1;
+    }
 }
 
 pub fn draw_glass_rect(buf: &mut [u32], x: i32, y: i32, w: i32, h: i32, alpha: u8, tint: u32) {
@@ -410,6 +449,15 @@ fn sync_shadow(bb: &[u32]) {
     }
 }
 
+#[inline]
+fn bilerp(c00: u32, c10: u32, c01: u32, c11: u32, tx: f32, ty: f32) -> u32 {
+    let lerp = |a: u32, b: u32, t: f32| -> u32 { (a as f32 + (b as f32 - a as f32) * t) as u32 };
+    let r0 = lerp(c00 & 0xFF0000, c10 & 0xFF0000, tx); let r1 = lerp(c01 & 0xFF0000, c11 & 0xFF0000, tx);
+    let g0 = lerp(c00 & 0xFF00, c10 & 0xFF00, tx); let g1 = lerp(c01 & 0xFF00, c11 & 0xFF00, tx);
+    let b0 = lerp(c00 & 0xFF, c10 & 0xFF, tx); let b1 = lerp(c01 & 0xFF, c11 & 0xFF, tx);
+    (lerp(r0, r1, ty) & 0xFF0000) | (lerp(g0, g1, ty) & 0xFF00) | (lerp(b0, b1, ty) & 0xFF)
+}
+
 #[inline(always)]
 unsafe fn hw_put(r: &Renderer, x: usize, y: usize, c: u32) {
     core::ptr::write_volatile(r.fb.add(y * r.pitch + x), c);
@@ -442,12 +490,21 @@ pub fn present_rect(lx: i32, ly: i32, lw: i32, lh: i32) {
         let dy0 = (y0 as usize * r.fb_height) / r.height;
         let dy1 = ((y1 as usize * r.fb_height) / r.height).max(dy0 + 1).min(r.fb_height);
         let mut dy = dy0;
+        let hw = r.width; let hh = r.height;
         while dy < dy1 {
-            let sy = (dy * r.height) / r.fb_height;
+            // bilinear sample position in logical space
+            let fy = ((dy as f32 + 0.5) * hh as f32 / r.fb_height as f32 - 0.5).clamp(0.0, (hh - 1) as f32);
+            let sy0 = fy as usize; let sy1 = (sy0 + 1).min(hh - 1);
+            let ty = fy - sy0 as f32;
             let mut dx = dx0;
             while dx < dx1 {
-                let sx = (dx * r.width) / r.fb_width;
-                hw_put(r, dx, dy, bb[sy * r.width + sx]);
+                let fx = ((dx as f32 + 0.5) * hw as f32 / r.fb_width as f32 - 0.5).clamp(0.0, (hw - 1) as f32);
+                let sx0 = fx as usize; let sx1 = (sx0 + 1).min(hw - 1);
+                let tx = fx - sx0 as f32;
+                // 4 neighbours
+                let c00 = bb[sy0 * hw + sx0]; let c10 = bb[sy0 * hw + sx1];
+                let c01 = bb[sy1 * hw + sx0]; let c11 = bb[sy1 * hw + sx1];
+                hw_put(r, dx, dy, bilerp(c00, c10, c01, c11, tx, ty));
                 dx += 1;
             }
             dy += 1;
@@ -474,6 +531,8 @@ pub fn present() {
 /// MMIO framebuffer writes are the expensive part under TCG; this is the
 /// concrete reason "bigger RAM = faster" here.
 #[allow(static_mut_refs)]
+pub fn present_smart() { if cache_level() >= 2 { present_dirty() } else { present() } }
+
 pub fn present_dirty() {
     unsafe {
         let r = &*core::ptr::addr_of!(RENDERER); let bb = &*core::ptr::addr_of!(BACKBUFFER);
@@ -529,4 +588,3 @@ pub fn present_dirty() {
     }
 }
 
-pub fn present_smart() { if cache_level() >= 2 { present_dirty() } else { present() } }

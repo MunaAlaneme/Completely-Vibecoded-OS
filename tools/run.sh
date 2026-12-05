@@ -53,8 +53,9 @@ VGA_DEV="${VGA:-std}"
 # tablet. Our guest has a virtio-input driver, so virtio-tablet is the default.
 TABLET="${TABLET:-${VIRTIO_TABLET:+virtio}}"
 TABLET="${TABLET:-${USB_TABLET:+usb}}"
-TABLET="${TABLET:-virtio}"
-# case-insensitive + 'tablet=' alias: tablet=none disables tablets (PS/2 mouse)
+TABLET="${TABLET:-none}"
+# case-insensitive + 'tablet=' alias + tablet==none disables tablets (PS/2 mouse)
+TABLET=$(printf '%s' "$TABLET" | sed 's/^tablet=*//; s/^tablet==//')
 TABLET_LC=$(printf '%s' "$TABLET" | tr '[:upper:]' '[:lower:]')
 case "$TABLET_LC" in
   virtio) TABLET_DEV="-device virtio-tablet-pci" ;;
@@ -85,13 +86,13 @@ fi
 # DPI + resolution via kernel command line (multiboot `dpi=`, `res=`)
 APPEND=""
 [ -n "$DPI" ] && APPEND="$APPEND dpi=$DPI"
-RES="${RES:-1280x720}"
+RES="${RES:-1920x1080}"
 [ -n "$RES" ] && APPEND="$APPEND res=$RES"
 [ -n "$APPEND_TABLET" ] && APPEND="$APPEND$APPEND_TABLET"
 
 # ISO vs raw kernel
 case "$IMG" in
-  *.iso) BOOT="-cdrom $IMG" ;;
+  *.iso) BOOT="-drive file=$IMG,format=raw,if=none,id=cd0 -device ide-cd,drive=cd0,bus=ide.0" ;;
   *)     BOOT="-kernel $IMG" ;;
 esac
 
@@ -104,7 +105,7 @@ elif [ -n "$APPEND" ]; then
   TMP_ISO="$(mktemp -u).iso"
   if command -v i686-elf-grub-mkrescue >/dev/null; then GRUB=i686-elf-grub-mkrescue; else GRUB=grub-mkrescue; fi
   $GRUB -o "$TMP_ISO" "$TMP_ISO_DIR" >/dev/null 2>&1 || true
-  [ -f "$TMP_ISO" ] && BOOT="-cdrom $TMP_ISO"
+  [ -f "$TMP_ISO" ] && BOOT="-drive file=$TMP_ISO,format=raw,if=none,id=cd1 -device ide-cd,drive=cd1,bus=ide.1"
 fi
 
 MEM="${MEM:-${RAM:-100M}}"

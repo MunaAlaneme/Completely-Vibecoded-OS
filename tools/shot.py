@@ -32,7 +32,7 @@ class Machine:
         # -display none + no tablet => HMP mouse_move drives the PS/2 mouse.
         cmd = [
             QEMU,
-            "-cdrom", IMG,
+            "-drive", f"file={IMG},format=raw,if=none,id=cd0", "-device", "ide-cd,drive=cd0",
             "-m", os.environ.get("MEM", "100M"),
             "-vga", "std",
             "-display", "none",
@@ -43,7 +43,8 @@ class Machine:
             "-no-reboot",
         ]
         if IMG.endswith(".elf") or IMG.endswith(".bin"):
-            cmd[cmd.index("-cdrom")] = "-kernel"
+            i = cmd.index("-drive"); cmd[i] = "-kernel"; cmd[i+1] = IMG; cmd[i+2] = ""; cmd[i+3] = ""; cmd[i+4] = ""; cmd[i+5] = ""
+            cmd = [c for c in cmd if c != ""]
         self.p = subprocess.Popen(
             cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
         )

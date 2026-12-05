@@ -1,22 +1,17 @@
 #!/bin/sh
-# REAL Linux kernel (torvalds or CachyOS) + appliance scaffold, AMD64 + ARM64.
-# Separate kernel from Goose OS. Requires network + checkout + GNU make>=4 + clang/LLVM.
-set -e
-LINUX_DIR="${LINUX_DIR:-/tmp/linux-src}"
-GMAKE="${GMAKE:-/tmp/gmake/bin/make}"
-J="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
-OUT="$PWD/out-linux"; mkdir -p "$OUT"
+# Compatibility wrapper (option B).
+#
+# Delegates to the single unified entry point:
+#
+#   LINUX_DIR=/path/to/kernel-source sh tools/build_linux_combined.sh
+#   LINUX_DIR=... ARCHS="x86_64" sh tools/build_linux_combined.sh
+#   sh tools/build_linux.sh                 # fetch + both arches + shell
+#
+# Fetch a real kernel tree first (or let the unified script do it):
+#   sh tools/get_linux_source.sh cachyos ./linux-src-cachyos
+set -eu
 
-echo "== AMD64 (x86_64) kernel =="
-"$GMAKE" -C "$LINUX_DIR" ARCH=x86_64 LLVM=1 defconfig
-"$GMAKE" -C "$LINUX_DIR" ARCH=x86_64 LLVM=1 -j"$J" bzImage modules
-cp "$LINUX_DIR/arch/x86/boot/bzImage" "$OUT/bzImage-amd64"
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ARCHS="${ARCHS:-x86_64 x86}"
 
-echo "== ARM64 kernel =="
-"$GMAKE" -C "$LINUX_DIR" mrproper
-"$GMAKE" -C "$LINUX_DIR" ARCH=arm64 LLVM=1 defconfig
-"$GMAKE" -C "$LINUX_DIR" ARCH=arm64 LLVM=1 -j"$J" Image modules
-cp "$LINUX_DIR/arch/arm64/boot/Image" "$OUT/Image-arm64"
-
-echo "[+] $OUT/bzImage-amd64 + $OUT/Image-arm64"
-echo "Then Buildroot/Yocto rootfs + GRUB UEFI+BIOS + installer + Wine + Ladybird + LibreOffice + my shell. 4GB+."
+exec sh "$HERE/build_linux.sh" --archs "$ARCHS" "$@"

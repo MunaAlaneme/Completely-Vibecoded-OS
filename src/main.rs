@@ -31,9 +31,12 @@ mod pit;
 mod keyboard;
 mod mouse;
 mod font;
+mod bitmap_font;
+mod bitmap_font_generated;
 mod early_font;
 mod vector_font;
 mod fonts_generated;
+mod wallpaper_generated;
 mod ui;
 mod apps;
 mod fs;
@@ -291,7 +294,9 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
         if key != scene_key {
             let nowr = pit::millis();
             // Throttle heavy scene redraws to ~60fps; cursor still updates live.
+            
             if nowr.wrapping_sub(last_scene_redraw) >= 16 || scene_key == u64::MAX {
+                
                 goose::render::draw_background();
                 let bb = goose::render::backbuffer();
                 let expand = (btn.pos * 6) / 1000;
@@ -300,7 +305,9 @@ pub extern "C" fn kernel_main(magic: u32, mbi: *const MultibootInfo) -> ! {
                 let bw = btn.w + expand;
                 let bh = btn.h + expand;
                 goose::render::draw_glass_rect(bb, bx, by, bw, bh, 238, 0x002563EB);
+                let t0 = pit::millis();
                 ui::render_scene(&goose_ui, bb);
+                let t1 = pit::millis();
                 goose::render::present_smart();
                 goose::cursor::clear_live(); // full present just overwrote the arrow
                 scene_key = key;

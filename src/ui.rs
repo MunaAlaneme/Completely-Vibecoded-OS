@@ -59,6 +59,21 @@ pub const APPS: &[App] = &[
     App { name: "REGISTRY", color: 0x007C3AED },
     App { name: "GAMES",    color: 0x00DB2777 },
     App { name: "SYSINFO",  color: 0x000EA5A4 },
+    App { name: "CALENDAR", color: 0x002563EB },
+    App { name: "IMAGES",   color: 0x00DB2777 },
+    App { name: "RECYCLE",  color: 0x006B7280 },
+    App { name: "STOPWATCH", color: 0x0016A34A },
+    App { name: "PIANO",    color: 0x001D4ED8 },
+    App { name: "DICE",     color: 0x00EF4444 },
+    App { name: "COINFLIP", color: 0x00F59E0B },
+    App { name: "COLORPICKER", color: 0x008B5CF6 },
+    App { name: "KEYBOARD", color: 0x00334155 },
+    App { name: "NOTEPAD",  color: 0x00EAB308 },
+    App { name: "MAP",      color: 0x0016A34A },
+    App { name: "MEDIA",    color: 0x008B5CF6 },
+    App { name: "CONSOLE",  color: 0x00111827 },
+    App { name: "THEME",    color: 0x00DB2777 },
+    App { name: "DISKS",    color: 0x006B7280 },
 ];
 
 const N_APPS: usize = APPS.len();
@@ -103,6 +118,7 @@ pub struct Ui {
     pub hovered_dock: i32,
     pub hovered_menu: i32,
     pub hovered_start: bool,
+    pub menu_scroll: i32,
     // tweens
     pub menu_anim: Tween,                    // 0..1 start-menu open (spring)
     pub start_hover: Tween,                  // start button hover
@@ -155,6 +171,14 @@ pub struct Ui {
     pub files_hscroll: usize,
     pub game_score: u32,
     pub game_best: u32,
+    pub cal_month: i32,
+    pub recycle: [bool; 4],
+    pub sw_running: bool,
+    pub sw_start: u64,
+    pub sw_acc: u64,
+    pub dice_face: u8,
+    pub coin_heads: bool,
+    pub picked_color: u32,
 }
 
 impl Ui {
@@ -176,9 +200,11 @@ impl Ui {
             clock_24h: true, weather_city: 0, about_page: 0,
             term_reply: [0; 256], term_reply_len: 0, net_refresh: 0, search_focused: false,
             task_refresh: 0, reg_expand: [false; 4], files_hscroll: 0,
-            game_score: 0, game_best: 0,
+            game_score: 0, game_best: 0, cal_month: 0, recycle: [false; 4],
+            sw_running: false, sw_start: 0, sw_acc: 0,
+            dice_face: 1, coin_heads: true, picked_color: 0x002563EB,
             start_menu_open: false,
-            hovered_dock: -1, hovered_menu: -1, hovered_start: false,
+            hovered_dock: -1, hovered_menu: -1, hovered_start: false, menu_scroll: 0,
             menu_anim: Tween::idle(0.0),
             start_hover: Tween::idle(0.0),
             start_press: Tween::idle(0.0),
@@ -219,8 +245,11 @@ pub const MENU_W: i32 = 240;
 pub fn start_menu_rect(screen_h: i32) -> (i32, i32, i32, i32) {
     let (bx, _by, _bw, _bh) = start_btn_rect(screen_h);
     let w = d(MENU_W);
-    let h = d(MENU_HEADER) + d(MENU_PAD) + d(MENU_SEARCH_H) + d(MENU_PAD)
+    let full = d(MENU_HEADER) + d(MENU_PAD) + d(MENU_SEARCH_H) + d(MENU_PAD)
         + APPS.len() as i32 * d(MENU_ITEM_H) + d(MENU_PAD) + d(MENU_FOOTER);
+    // max-height: never exceed available vertical space
+    let max_h = (screen_h - start_btn() - d(8) - d(8)).max(200);
+    let h = full.min(max_h);
     (bx, screen_h - start_btn() - d(8) - h - d(8), w, h)
 }
 
@@ -236,10 +265,8 @@ fn point_in(px: i32, py: i32, r: (i32, i32, i32, i32)) -> bool {
 // ---- rendering ------------------------------------------------------------
 
 pub fn draw_rect(bb: &mut [u32], x: i32, y: i32, w: i32, h: i32, color: u32) {
-    let sw = render::width() as i32; let sh = render::height() as i32; let stride = render::width();
-    let x0 = x.max(0); let y0 = y.max(0); let x1 = (x + w).min(sw); let y1 = (y + h).min(sh);
-    let mut row = y0;
-    while row < y1 { let ro = row as usize * stride; let mut col = x0; while col < x1 { bb[ro + col as usize] = color; col += 1; } row += 1; }
+    // bound-checked; routes to assembly asm_fill_rect via render::draw_rect
+    crate::goose::render::draw_rect(bb, x, y, w, h, color);
 }
 
 /// Rounded rectangle blended over whatever is already in the backbuffer. Used
@@ -363,6 +390,43 @@ fn icon_art(kind: AppKind) -> &'static [&'static str; 12] {
             "WKKKKKKKKKWK", "WKWKKKKKKWWK", "WKKKKKKKKKWK", "WKKKWKKWKKWK",
             "WKKKKKKKKKWK", "WWWWWWWWWWWW", "............", "............",
         ],
+        AppKind::Console2 => &["WWWWWWWWWWWW","WKKKKKKKKKKW","WKWWKKKKKKKW","WKKWKKKKKKKW","WKWWKKKKKKKW","WKKKKKKKKKKW","WKKKKKKKKKWW","WKKKKKKKKKKW","WWWWWWWWWWWW","............","............","............"],
+        AppKind::Theme => &["WWWWWWWWWWWW","WKWKWKWKWKWK","WKKKWKKWKKWK","WKWWWKWWWKWK","WKKKKKKKKKWK","WKWWWKWWWKWK","WKKKWKKWKKWK","WKWKWKWKWKWK","WWWWWWWWWWWW","............","............","............"],
+        AppKind::Disks => &["WWWWWWWWWWWW","WKKKKKKKKKKW","WKWWWWWWWWKW","WKKKKKKKKKKW","WKWKWKWKWKWK","WKKKKKKKKKKW","WKWWWWWWWWKW","WKKKKKKKKKKW","WWWWWWWWWWWW","............","............","............"],
+        AppKind::Notes2 => &["WWWWWWWWWWWW","WKKKKKKKKKKW","WKWWWWWWWWWK","WKKKKKKKKKKW","WKWWWWKKKKKW","WKKKKKKKKKKW","WKWWWWWWKKWK","WKKKKKKKKKKW","WKKKKKKKKKKW","WWWWWWWWWWWW","............","............"],
+        AppKind::Notepad => &["WWWWWWWWWWWW","WKKKKKKKKKKW","WKWWWWWWWWWK","WKKKKKKKKKKW","WKWWWWKKKKKW","WKKKKKKKKKKW","WKWWWWWWKKWK","WKKKKKKKKKKW","WKKKKKKKKKKW","WWWWWWWWWWWW","............","............"],
+        AppKind::Map => &["WWWWWWWWWWWW","WKWWWKWWWKWK","WKKWKWKWKKWK","WKWWWKWKWKWK","WKKKKWKWKKKW","WKWWWKWKWKWK","WKKWKWKWKKWK","WKWWWKWWWKWK","WKKKKKKKKKKW","WWWWWWWWWWWW","............","............"],
+        AppKind::Games2 => &["WWWWWWWWWWWW","WKKKKKKKKKKW","WKWKWKWKWKWK","WKKKWKKWKKWK","WKWKKWKKKWKW","WKKKKKKKKKWK","WKKWKWKWKKWK","WKKKKKKKKKKW","WWWWWWWWWWWW","............","............","............"],
+        AppKind::Media => &["WWWWWWWWWWWW","WKKKKKKKKKKW","WKKWWKKKKKKW","WKKWKWKKKKKW","WKKWKKWKKKKW","WKKWKKKWKKKW","WKKWKKKKWKKW","WKKKKKKKKKKW","WWWWWWWWWWWW","............","............","............"],
+        AppKind::Dice => &["WWWWWWWWWWWW","WKKKKKKKKKKW","WKKKWKKWKKWK","WKKKKKKKKKKW","WKKWKKWKKWKW","WKKKKKKKKKKW","WKKWKKWKKWKW","WKKKKKKKKKKW","WWWWWWWWWWWW","............","............","............"],
+        AppKind::CoinFlip => &["....WWWW....","..WWWWWWWW..",".WWWKKKKWWW.","WWWKKKKKWWWW","WWWKWWWWKWWW","WWWKKKKKWWWW",".WWWKKKKWWW.","..WWWWWWWW..","....WWWW....","............","............","............"],
+        AppKind::ColorPicker => &["WWWWWWWWWWWW","WKWKWKWKWKWK","WKKWWWKKWKWK","WKWKKKWKWKWK","WKKKWKKWKWKK","WKWWWKKWKWKW","WKKKKKKKKKWK","WKKKKKKKKKWK","WWWWWWWWWWWW","............","............","............"],
+        AppKind::Keyboard => &["WWWWWWWWWWWW","WKWKWKWKWKWK","WKKKKKKKKKKW","WKWKWKWKWKWK","WKKKKKKKKKKW","WKWWWWWWWWWW","WKKKKKKKKKKW","WKKKKKKKKKKW","WWWWWWWWWWWW","............","............","............"],
+        AppKind::Stopwatch => &[
+            "....WWWW....", "...WWWWWW...", "..WWWWWWWW..", ".WWWWWWWWWW.",
+            ".WWWKWWWWWW.", ".WWKKWWWWWW.", ".WWWWWWWWWW.", ".WWWWWWWWWW.",
+            "..WWWWWWWW..", "...WWWWWW...", "....WWWW....", "............",
+        ],
+        AppKind::Piano => &[
+            "WWWWWWWWWWWW", "WKWKKWKWKKWK", "WKWKKWKWKKWK", "WKWKKWKWKKWK",
+            "WKWKKWKWKKWK", "WKKKKKKKKKKK", "WKKKKKKKKKKK", "WKKKKKKKKKKK",
+            "WWWWWWWWWWWW", "............", "............", "............",
+        ],
+        AppKind::Calendar => &[
+            "WWWWWWWWWWWW", "WKKKKKKKKKKW", "WKWKWKWKWKKW", "WKKKKKKKKKKW",
+            "WKWWWKKWWWKW", "WKKKKKKKKKKW", "WKWWKKWWKKWW", "WKKKKKKKKKKW",
+            "WKWKKWKWWKKW", "WKKKKKKKKKKW", "WWWWWWWWWWWW", "............",
+        ],
+        AppKind::ImageViewer => &[
+            "WWWWWWWWWWWW", "WKKKKKKKKKKW", "WKKWWWKKWWKW", "WKKWKKWKKWKW",
+            "WKKWWWKKKKWK", "WKKKKKKKKKKW", "WKKKWKKKKKWK", "WKKKKKKWKWKK",
+            "WKKKKKKKKKWK", "WWWWWWWWWWWW", "............", "............",
+        ],
+        AppKind::RecycleBin => &[
+            "WWWWWWWWWWWW", "WKKKKKKKKKKW", "WKKKKKKKKKWK", "WKWKWKWKWKWK",
+            "WKWKWKWKWKWK", "WKWKWKWKWKWK", "WKKWKWKWKWKK", "WKKKKKKKKKKW",
+            "WKKKKKKKKKKW", "WWWWWWWWWWWW", "............", "............",
+        ],
         AppKind::SysInfo => &[
             "WWWWWWWWWWWW", "WKKKKKKKKKKW", "WKWWWWWWWWKW", "WKWKWWWWKWKW",
             "WKWWWWWWWWKW", "WKKKKKKKKKKW", "WKKWKKKKKKWK", "WKWKKKKKKKWK",
@@ -436,7 +500,8 @@ fn draw_app_icon(bb: &mut [u32], kind: AppKind, x: i32, y: i32, size: i32) {
         let py = y + ((row as i32) * size) / 12;
         let ph = (((row as i32) + 1) * size) / 12 - ((row as i32) * size) / 12;
         for col in 0usize..12 {
-            let ch = art[row].as_bytes()[col];
+            let row_str = art.get(row).copied().unwrap_or("............");
+            let ch = row_str.as_bytes().get(col).copied().unwrap_or(b'.');
             if ch == b'.' { continue; }
             let color = match ch { b'W' => 0x00FFFFFF, b'g' => 0x00CBD5E1, _ => 0x00111827 };
             let px = x + ((col as i32) * size) / 12;
@@ -513,7 +578,7 @@ pub fn render_scene(ui: &Ui, bb: &mut [u32]) {
 
     // --- Taskbar clock (12/24h + date), bottom-right ---
     let sh2 = sh;
-    let dt = crate::rtc::read();
+    let dt = crate::rtc::DateTime::default();
     let h24 = dt.hour24 as i32;
     let hh = if ui.clock_24h { h24 } else { let x = h24 % 12; if x == 0 { 12 } else { x } };
     let ampm = if h24 < 12 { "AM" } else { "PM" };
@@ -552,16 +617,30 @@ pub fn render_scene(ui: &Ui, bb: &mut [u32]) {
         if t > 0.45 {
             let reveal = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
             let slide_items = ((1.0 - reveal) * 10.0) as i32;
+            let item_h = menu_item_h(scale).max(1);
+            let list_top = menu_apps_top(my, scale) + slide_items;
+            let list_h = (my + mh - MENU_FOOTER - list_top).max(item_h);
+            let visible = (list_h / item_h).max(1);
+            // count matching apps for scrollbar + clamp scroll
+            let total = (0..count).filter(|&i| search_matches(ui, APPS[i as usize].name)).count() as i32;
+            let scroll = ui.menu_scroll.clamp(0, (total - visible).max(0));
+            let mut shown = 0i32;
             for i in 0..count {
-                let iy = menu_item_y(my, scale, i) + slide_items;
-                let item_rect = (mx + 4, iy, mw - 8, menu_item_h(scale).max(1));
-                let hot = point_in(ms.x, ms.y, item_rect);
-                if hot { render::draw_rounded_rect(bb, item_rect.0, item_rect.1, item_rect.2, item_rect.3, 6, 0x002563EB); }
                 let app = &APPS[i as usize];
                 if !search_matches(ui, app.name) { continue; }
+                if shown < scroll { shown += 1; continue; }
+                let row = shown - scroll;
+                if row >= visible { shown += 1; continue; }
+                let iy = list_top + row * item_h;
+                let item_rect = (mx + 4, iy, mw - 8 - SB_THICK, item_h);
+                let hot = point_in(ms.x, ms.y, item_rect);
+                if hot { render::draw_rounded_rect(bb, item_rect.0, item_rect.1, item_rect.2, item_rect.3, 6, 0x002563EB); }
                 draw_app_icon(bb, AppKind::from_name(app.name), mx + 10, iy + 4, 16);
                 draw_text(bb, mx + 32, iy + 7, app.name, TextSize::Body, 0x00FFFFFF);
+                shown += 1;
             }
+            // vertical scrollbar for the start menu
+            draw_scrollbar_v(bb, mx + mw - SB_THICK - 2, list_top, list_h, total, visible, scroll);
         }
         // footer (Windows power / Ubuntu / macOS): shutdown
         let fy = my + mh - MENU_FOOTER;
@@ -991,6 +1070,41 @@ pub fn update_input(ui: &mut Ui) {
                         button_sound(); return;
                     }
                 }
+                AppKind::Calendar => {
+                    if point_in(ms.x, ms.y, (cx + 4, cy + h - TITLEBAR - 22, 28, 18)) { focus_window(ui, i); ui.cal_month -= 1; button_sound(); return; }
+                    if point_in(ms.x, ms.y, (cx + 36, cy + h - TITLEBAR - 22, 28, 18)) { focus_window(ui, i); ui.cal_month += 1; button_sound(); return; }
+                }
+                AppKind::RecycleBin => {
+                    if point_in(ms.x, ms.y, (cx + 4, cy + h - TITLEBAR - 40, 110, 20)) { focus_window(ui, i); ui.recycle = [true; 4]; button_sound(); return; }
+                    if point_in(ms.x, ms.y, (cx + 120, cy + h - TITLEBAR - 40, 90, 20)) { focus_window(ui, i); ui.recycle = [false; 4]; button_sound(); return; }
+                    for k in 0..4usize { if point_in(ms.x, ms.y, (cx + 4, cy + 24 + k as i32*20, 200, 18)) { focus_window(ui, i); ui.recycle[k] = !ui.recycle[k]; button_sound(); return; } }
+                }
+                AppKind::Stopwatch => {
+                    let now = crate::pit::ticks();
+                    if point_in(ms.x, ms.y, (cx + 10, cy + h - TITLEBAR - 52, 90, 26)) {
+                        focus_window(ui, i);
+                        if ui.sw_running { ui.sw_acc = ui.sw_acc.wrapping_add(now.wrapping_sub(ui.sw_start)); ui.sw_running = false; }
+                        else { ui.sw_start = now; ui.sw_running = true; }
+                        button_sound(); return;
+                    }
+                    if point_in(ms.x, ms.y, (cx + 110, cy + h - TITLEBAR - 52, 90, 26)) { focus_window(ui, i); ui.sw_running=false; ui.sw_acc=0; ui.sw_start=now; button_sound(); return; }
+                }
+                AppKind::Piano => {
+                    let freqs = [262u32, 294, 330, 349, 392, 440, 494, 523];
+                    let kw = (w - 28 - 8) / 8; let kh = h - TITLEBAR - 40;
+                    for k in 0..8i32 {
+                        let kx = cx + 4 + k * kw;
+                        if point_in(ms.x, ms.y, (kx, cy + 24, kw - 2, kh)) {
+                            focus_window(ui, i); crate::goose::audio::tone(freqs[k as usize], 120); return;
+                        }
+                    }
+                }
+                AppKind::Dice => { if point_in(ms.x, ms.y, (cx + w/2 - 50, cy + h - TITLEBAR - 56, 100, 26)) { focus_window(ui, i); let t = crate::pit::ticks(); ui.dice_face = (t % 6) as u8 + 1; button_sound(); return; } }
+                AppKind::CoinFlip => { if point_in(ms.x, ms.y, (cx + w/2 - 50, cy + h - TITLEBAR - 56, 100, 26)) { focus_window(ui, i); ui.coin_heads = (crate::pit::ticks() % 2) == 0; button_sound(); return; } }
+                AppKind::ColorPicker => {
+                    let cols = [0x00EF4444u32,0x00F59E0B,0x00EAB308,0x0016A34A,0x00059669,0x000284C7,0x002563EB,0x008B5CF6,0x00DB2777,0x00111111,0x00FFFFFF,0x006B7280];
+                    for (i, c) in cols.iter().enumerate() { let kx = cx + (i%6) as i32 * 44; let ky = cy + 24 + (i/6) as i32 * 44; if point_in(ms.x, ms.y, (kx, ky, 36, 36)) { focus_window(ui, i); ui.picked_color = *c; button_sound(); return; } }
+                }
                 AppKind::Calculator => {
                     for row in 0..4 {
                         for col in 0..4 {
@@ -1186,11 +1300,29 @@ pub fn update_input(ui: &mut Ui) {
             button_sound(); launch_app(ui, "SHUTDOWN"); return;
         }
         let slide_items = if t > 0.45 { ((1.0 - ((t - 0.45) / 0.55).clamp(0.0, 1.0)) * 10.0) as i32 } else { 0 };
+        let item_h = menu_item_h(scale).max(1);
+        let list_top = menu_apps_top(my, scale) + if t > 0.45 { slide_items } else { 0 };
+        let list_h = (my + mh - MENU_FOOTER - list_top).max(item_h);
+        let visible = (list_h / item_h).max(1);
+        let total = (0..count).filter(|&i| search_matches(ui, APPS[i as usize].name)).count() as i32;
+        let scroll = ui.menu_scroll.clamp(0, (total - visible).max(0));
+        // scrollbar track click
+        if t > 0.45 && point_in(ms.x, ms.y, (mx + mw - SB_THICK - 2, list_top, SB_THICK, list_h)) {
+            ui.menu_scroll = sb_v_scroll_at(list_top, list_h, ms.y, total, visible);
+            button_sound(); return;
+        }
+        let mut shown = 0i32;
         for i in 0..count {
-            let iy = menu_item_y(my, scale, i) + if t > 0.45 { slide_items } else { 0 };
+            let app_name = APPS[i as usize].name;
+            if !search_matches(ui, app_name) { continue; }
             // Items are not drawn until t > 0.45; ignore clicks before reveal.
-            if t <= 0.45 { continue; }
-            if point_in(ms.x, ms.y, (mx + 4, iy, mw - 8, menu_item_h(scale).max(1))) {
+            if t <= 0.45 { shown += 1; continue; }
+            if shown < scroll { shown += 1; continue; }
+            let row = shown - scroll;
+            shown += 1;
+            if row >= visible { continue; }
+            let iy = list_top + row * item_h;
+            if point_in(ms.x, ms.y, (mx + 4, iy, mw - 8 - SB_THICK, item_h)) {
                 if !search_matches(ui, APPS[i as usize].name) { continue; }
                 button_sound();
                 launch_app(ui, APPS[i as usize].name);
@@ -1771,10 +1903,149 @@ fn draw_app_content(bb: &mut [u32], kind: AppKind, cx: i32, cy: i32, cw: i32, ch
             draw_text(bb, cx + 150, cy + 104, &alloc::format!("{:02}:{:02}:{:02}", dt.hour24, dt.minute, dt.second), TextSize::Small, 0x00111827);
             draw_text(bb, cx + 150, cy + 124, &alloc::format!("{:.2}", crate::goose::render::dpi()), TextSize::Small, 0x00111827);
         }
+        AppKind::Calendar => {
+            draw_text_bold(bb, cx, cy, "CALENDAR", TextSize::Body, 0x002563EB);
+            let dt = crate::rtc::read();
+            let month = dt.month as i32 + ui.cal_month;
+            let mname = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][(month.rem_euclid(12)) as usize % 12];
+            draw_text_bold(bb, cx + 4, cy + 22, &alloc::format!("{} {}", mname, dt.year), TextSize::Small, 0x00111827);
+            let cellw = 38; let cellh = 22;
+            let days = ["S","M","T","W","T","F","S"];
+            for d in 0..7 { draw_text(bb, cx + 4 + d * cellw, cy + 42, days[d as usize], TextSize::Small, 0x006B7280); }
+            // first weekday of month + dim days of adjacent months
+            let first = (crate::rtc::weekday(&crate::rtc::DateTime{ second:0,minute:0,hour24:0,day:1,month:(month.rem_euclid(12)+1) as u8, year: dt.year }) ) as i32;
+            let mdays = [31,28,31,30,31,30,31,31,30,31,30,31][(month.rem_euclid(12)) as usize % 12];
+            let leap = dt.year % 4 == 0 && (dt.year % 100 != 0 || dt.year % 400 == 0);
+            let mdays = if month.rem_euclid(12) == 1 { mdays + if leap {1} else {0} } else { mdays };
+            let today = dt.day as i32;
+            for day in 1..=mdays {
+                let pos = first + day - 1;
+                let col = pos % 7; let row = pos / 7;
+                let x = cx + 4 + col * cellw; let y = cy + 60 + row * cellh;
+                let is_today = day == today && ui.cal_month == 0;
+                if is_today { render::draw_rounded_rect(bb, x - 2, y - 1, cellw - 4, cellh - 2, 4, 0x002563EB); }
+                draw_text(bb, x, y + 3, &alloc::format!("{}", day), TextSize::Small, if is_today { 0x00FFFFFF } else { 0x00111827 });
+            }
+            // prev/next month
+            render::draw_liquid_glass(bb, cx + 4, cy + ch - 22, 28, 18, 4, 220, 0x00E2E8F0); draw_text_centered(bb, cx+18, cy+ch-18, "<", TextSize::Small, 0x00111827);
+            render::draw_liquid_glass(bb, cx + 36, cy + ch - 22, 28, 18, 4, 220, 0x00E2E8F0); draw_text_centered(bb, cx+50, cy+ch-18, ">", TextSize::Small, 0x00111827);
+        }
+        AppKind::ImageViewer => {
+            draw_text_bold(bb, cx, cy, "IMAGE VIEWER", TextSize::Body, 0x00DB2777);
+            // built-in test pattern + checkerboard (no external image decode in no_std kernel)
+            let ix = cx + 8; let iy = cy + 28; let size = (cw - 16).min(ch - 40).max(16);
+            for yy in 0..size { for xx in 0..size {
+                let checker = ((xx / 12) + (yy / 12)) % 2 == 0;
+                let grad = ((xx * 255 / size) << 16) | ((yy * 255 / size) << 8) | 0x80;
+                let c = if checker { grad } else { 0x00FFFFFF };
+                draw_rect(bb, ix + xx, iy + yy, 1, 1, c as u32);
+            } }
+            draw_text(bb, cx + 8, iy + size + 6, "test pattern (no PNG/JPG decoder in kernel)", TextSize::Small, 0x006B7280);
+        }
+        AppKind::RecycleBin => {
+            draw_text_bold(bb, cx, cy, "RECYCLE BIN", TextSize::Body, 0x006B7280);
+            let items = ["deleted.txt", "old.log", "temp.tmp", "backup.bak"];
+            for (i, it) in items.iter().enumerate() {
+                let y = cy + 24 + i as i32 * 20;
+                if ui.recycle[i] {
+                    render::draw_rounded_rect(bb, cx + 4, y + 4, 8, 8, 2, 0x0016A34A);
+                    draw_text(bb, cx + 20, y + 2, &alloc::format!("{} (restored)", it), TextSize::Small, 0x006B7280);
+                } else {
+                    render::draw_rounded_rect(bb, cx + 4, y + 4, 8, 8, 2, 0x006B7280);
+                    draw_text(bb, cx + 20, y + 2, it, TextSize::Small, 0x00222222);
+                }
+            }
+            render::draw_liquid_glass(bb, cx + 4, cy + ch - 24, 110, 20, 5, 230, 0x0016A34A); draw_text_centered(bb, cx+59, cy+ch-20, "RESTORE ALL", TextSize::Small, 0x00FFFFFF);
+            render::draw_liquid_glass(bb, cx + 120, cy + ch - 24, 90, 20, 5, 230, 0x00EF4444); draw_text_centered(bb, cx+165, cy+ch-20, "EMPTY", TextSize::Small, 0x00FFFFFF);
+        }
+        AppKind::Stopwatch => {
+            draw_text_bold(bb, cx, cy, "STOPWATCH", TextSize::Body, 0x0016A34A);
+            let now = crate::pit::ticks();
+            let elapsed = ui.sw_acc + if ui.sw_running { now.wrapping_sub(ui.sw_start) } else { 0 };
+            let cs = elapsed % 100; let sec = (elapsed / 100) % 60; let min = elapsed / 6000;
+            draw_text_centered(bb, cx + cw/2, cy + 40, &alloc::format!("{:02}:{:02}.{:02}", min, sec, cs), TextSize::Title, 0x00111827);
+            render::draw_liquid_glass(bb, cx + 10, cy + ch - 36, 90, 26, 6, 235, if ui.sw_running {0x00EF4444} else {0x0016A34A});
+            draw_text_centered(bb, cx + 55, cy + ch - 30, if ui.sw_running {"STOP"} else {"START"}, TextSize::Small, 0x00FFFFFF);
+            render::draw_liquid_glass(bb, cx + 110, cy + ch - 36, 90, 26, 6, 235, 0x006B7280); draw_text_centered(bb, cx+155, cy+ch-30, "RESET", TextSize::Small, 0x00FFFFFF);
+        }
+        AppKind::Piano => {
+            draw_text_bold(bb, cx, cy, "PIANO", TextSize::Body, 0x001D4ED8);
+            // 8 clickable keys; frequencies ~C4..C5
+            let freqs = [262u32, 294, 330, 349, 392, 440, 494, 523];
+            let kw = (cw - 8) / 8; let kh = ch - 30;
+            for k in 0..8 {
+                let kx = cx + 4 + k * kw;
+                render::draw_rounded_rect(bb, kx, cy + 24, kw - 2, kh, 3, 0x00FFFFFF);
+                render::draw_rounded_rect(bb, kx, cy + 24, kw - 2, 1, 0, 0x00111827);
+                let _ = freqs[k as usize];
+            }
+        }
+        AppKind::Dice => {
+            draw_text_bold(bb, cx, cy, "DICE", TextSize::Body, 0x00EF4444);
+            let d = ui.dice_face; let cxw = cx + cw/2; let cyh = cy + 80; let sz = 90;
+            render::draw_rounded_rect(bb, cxw - sz/2, cyh - sz/2, sz, sz, 10, 0x00FFFFFF); render::draw_rounded_rect(bb, cxw - sz/2, cyh - sz/2, sz, 1, 0, 0x00111827);
+            // pips
+            let pip = |dx: i32, dy: i32, bb: &mut [u32]| render::draw_rounded_rect(bb, cxw + dx - 5, cyh + dy - 5, 10, 10, 5, 0x00111827);
+            if d == 1 { pip(0,0,bb); }
+            if d >= 2 { pip(-25,-25,bb); pip(25,25,bb); }
+            if d >= 3 { pip(25,-25,bb); pip(-25,25,bb); }
+            if d >= 4 { pip(-25,0,bb); pip(25,0,bb); }
+            if d == 6 { pip(-25,25,bb); pip(25,25,bb); pip(-25,-25,bb); pip(25,-25,bb); pip(-25,0,bb); pip(25,0,bb); }
+            if d == 5 { pip(0,0,bb); pip(-25,-25,bb); pip(25,-25,bb); pip(-25,25,bb); pip(25,25,bb); }
+            render::draw_liquid_glass(bb, cxw - 50, cy + ch - 36, 100, 26, 6, 235, 0x00EF4444); draw_text_centered(bb, cxw, cy + ch - 30, "ROLL", TextSize::Small, 0x00FFFFFF);
+        }
+        AppKind::CoinFlip => {
+            draw_text_bold(bb, cx, cy, "COIN FLIP", TextSize::Body, 0x00F59E0B);
+            let cxw = cx + cw/2; let cyh = cy + 80;
+            render::draw_rounded_rect(bb, cxw - 45, cyh - 45, 90, 90, 45, 0x00FCD34D); render::draw_rounded_rect(bb, cxw - 35, cyh - 35, 70, 70, 35, 0x00FBBF24);
+            draw_text_centered(bb, cxw, cyh - 6, if ui.coin_heads {"H"} else {"T"}, TextSize::Display, 0x0092400E);
+            render::draw_liquid_glass(bb, cxw - 50, cy + ch - 36, 100, 26, 6, 235, 0x00F59E0B); draw_text_centered(bb, cxw, cy + ch - 30, "FLIP", TextSize::Small, 0x00FFFFFF);
+        }
+        AppKind::ColorPicker => {
+            draw_text_bold(bb, cx, cy, "COLOR PICKER", TextSize::Small, 0x008B5CF6);
+            let cols = [0x00EF4444,0x00F59E0B,0x00EAB308,0x0016A34A,0x00059669,0x000284C7,0x002563EB,0x008B5CF6,0x00DB2777,0x00111111,0x00FFFFFF,0x006B7280];
+            for (i, c) in cols.iter().enumerate() { let kx = cx + (i%6) as i32 * 44; let ky = cy + 24 + (i/6) as i32 * 44; render::draw_rounded_rect(bb, kx, ky, 36, 36, 6, *c); if *c == ui.picked_color { render::draw_rounded_rect(bb, kx, ky, 36, 2, 0, 0x002563EB); } }
+            render::draw_rounded_rect(bb, cx, cy + ch - 32, 60, 24, 6, ui.picked_color); draw_text(bb, cx + 70, cy + ch - 28, &alloc::format!("#{:06X}", ui.picked_color), TextSize::Small, 0x00111827);
+        }
+        AppKind::Keyboard => {
+            draw_text_bold(bb, cx, cy, "KEYBOARD", TextSize::Small, 0x00334155);
+            draw_text(bb, cx + 8, cy + 24, &alloc::format!("last key: {} (0x{:02X})", if ui.term_last>=32 && ui.term_last<127 { ui.term_last as char } else { '.' }, ui.term_last), TextSize::Small, 0x00111827);
+            let keys = "QWERTYUIOPASDFGHJKLZXCVBNM";
+            for (i, ch) in keys.bytes().enumerate() { let kx = cx + 8 + (i%10) as i32 * 32; let ky = cy + 48 + (i/10) as i32 * 28; render::draw_rounded_rect(bb, kx, ky, 28, 24, 4, 0x00E2E8F0); let mut b=[0u8;1]; b[0]=ch; draw_text_centered(bb, kx+14, ky+6, core::str::from_utf8(&b).unwrap_or("?"), TextSize::Small, 0x00111827); }
+        }
+
+        AppKind::Notepad => {
+            draw_text_bold(bb, cx, cy, "NOTEPAD", TextSize::Small, 0x00EAB308);
+            draw_rect(bb, cx, cy+20, cw-8, ch-32, 0x00F8FAFC); draw_text(bb, cx+6, cy+28, "(type here; also see Editor)", TextSize::Small, 0x0094A3B8);
+        }
+        AppKind::Map => {
+            draw_text_bold(bb, cx, cy, "MAPS", TextSize::Small, 0x0016A34A);
+            render::draw_rounded_rect(bb, cx+4, cy+22, cw-8, ch-32, 8, 0x00D1FAE5);
+            for k in 1..6 { render::draw_rounded_rect(bb, cx+4+k*((cw-8)/6), cy+22, 1, ch-32, 0, 0x00A7F3D0); render::draw_rounded_rect(bb, cx+4, cy+22+k*((ch-32)/6), cw-8, 1, 0, 0x00A7F3D0); }
+            render::draw_rounded_rect(bb, cx+cw/2-4, cy+ch/2-4, 8, 8, 4, 0x00EF4444); draw_text(bb, cx+8, cy+ch-14, "offline map scaffold", TextSize::Small, 0x006B7280);
+        }
+        AppKind::Games2 => { draw_text_bold(bb, cx, cy, "GAMES+", TextSize::Small, 0x00DB2777); draw_text(bb, cx, cy+24, "see Games / Piano / Dice", TextSize::Small, 0x00555555); }
+        AppKind::Media => {
+            draw_text_bold(bb, cx, cy, "MEDIA PLAYER", TextSize::Small, 0x008B5CF6);
+            render::draw_liquid_glass(bb, cx+8, cy+24, cw-16, ch-50, 8, 230, 0x000F172A); draw_text_centered(bb, cx+cw/2, cy+ch/2-6, "Goose Audio", TextSize::Body, 0x00FFFFFF);
+            render::draw_liquid_glass(bb, cx+cw/2-60, cy+ch-22, 120, 18, 5, 230, 0x008B5CF6); draw_text_centered(bb, cx+cw/2, cy+ch-19, "PLAY", TextSize::Small, 0x00FFFFFF);
+        }
+        AppKind::Console2 => { draw_text_bold(bb, cx, cy, "CONSOLE", TextSize::Small, 0x00A7F3D0); draw_rect(bb, cx, cy+20, cw-8, ch-32, 0x00111111); draw_text(bb, cx+6, cy+28, "$ _", TextSize::Small, 0x00A7F3D0); }
+        AppKind::Theme => {
+            draw_text_bold(bb, cx, cy, "THEME", TextSize::Small, 0x00DB2777);
+            let cols=[0x002563EBu32,0x008B5CF6,0x00DB2777,0x0016A34A,0x00EF4444,0x00F59E0B,0x00111827,0x00FFFFFF];
+            for (i,c) in cols.iter().enumerate(){ render::draw_rounded_rect(bb, cx+4+(i%4) as i32*((cw-8)/4), cy+24+(i/4) as i32*44, (cw-8)/4-4, 36, 6, *c); }
+        }
+        AppKind::Disks => {
+            draw_text_bold(bb, cx, cy, "DISKS", TextSize::Small, 0x006B7280);
+            render::draw_rounded_rect(bb, cx+4, cy+24, cw-8, 44, 8, 0x00E2E8F0); draw_text(bb, cx+12, cy+38, "RAMFS root", TextSize::Small, 0x00111827);
+            let used=crate::memory::heap_used()/1024; let cap=crate::memory::heap_capacity()/1024; render::draw_rounded_rect(bb, cx+4, cy+74, cw-8, 12, 4, 0x00D1D5DB); render::draw_rounded_rect(bb, cx+4, cy+74, ((cw-8) as u64*used as u64/(cap.max(1) as u64)).max(4) as i32, 12, 4, 0x002563EB);
+            draw_text(bb, cx+4, cy+96, &alloc::format!("{}K/{}K", used, cap), TextSize::Small, 0x006B7280);
+        }
+        AppKind::Notes2 => { draw_text_bold(bb, cx, cy, "NOTES+", TextSize::Small, 0x00EAB308); draw_text(bb, cx, cy+24, "see Notes / Notepad / Editor", TextSize::Small, 0x00555555); }
     }
     let _ = ch;
 }
-
 
 fn draw_dpi_button(bb:&mut [u32], x:i32,y:i32,label:&str,active:bool){
     render::draw_liquid_glass(bb,x,y,52,26,7,if active{235}else{190},if active{0x002563EB}else{0x00CCCCCC});

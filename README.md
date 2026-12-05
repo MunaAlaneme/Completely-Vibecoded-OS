@@ -8,6 +8,47 @@ A rewritten from-scratch **i386 operating system** with **Rust (`no_std` + `allo
 > `cargo` emits the final kernel ELF with **no other language and no external
 > crates**.
 
+## Two build paths
+
+| Path | What it is | Command |
+|---|---|---|
+| **A — native** | The from-scratch Rust `no_std` i386 OS in this repo. | `make a` / `python3 tools/build.py` |
+| **B — Linux** | Real CachyOS/torvalds **x86_64 + x86** kernel + the Windows-11-style UI, fonts, wallpaper and app set as a **Linux userspace shell**. One combined entry point. | `make b` / `sh tools/build_linux.sh` |
+
+Option B is first-class: `tools/build_linux.sh` fetches a real kernel tree,
+builds it out-of-tree with clang/LLVM for both arches, then builds and stages
+the Rust shell (`linux/goose-shell/`) into each rootfs. The old
+`tools/build_linux_appliance.sh` and `tools/build_linux_combined.sh` now
+delegate to it. Full details: [`docs/OPTION_B.md`](docs/OPTION_B.md).
+
+> `.exe` on Option B means **Wine** on Linux; the Linux kernel does not run PE
+> binaries. See [`docs/OPTION_B.md`](docs/OPTION_B.md) for scope.
+
+### Option B: build + run the UI in a VM
+
+Build the bootable UI image on a **Linux x86_64** host/container (on macOS use
+the Docker wrapper — the macOS toolchain cannot build the kernel):
+
+```sh
+sh tools/build_linux.sh --archs x86_64 --iso       # Linux host
+sh tools/build_linux_docker.sh --archs x86_64 --iso # macOS / Docker
+```
+
+Then boot it with the Windows-11 shell as the first thing on screen:
+
+```sh
+sh tools/run_linux_qemu.sh                  # QEMU, graphical window
+sh tools/run_linux_vbox.sh                  # VirtualBox, graphical window
+ARCH=x86 sh tools/run_linux_qemu.sh         # i386 ISO
+```
+
+The kernel config fragment `tools/linux_ui.config` guarantees `/dev/fb0` and
+evdev input for QEMU (`-vga std`), VirtualBox (VMSVGA) and VMware; the ISO
+`/init` execs `goose-shell --fb`, which draws the taskbar, Start menu, windows
+and all 37 apps. VirtualBox cannot run x86 guests on Apple Silicon — use QEMU
+there. Full walkthrough, manual commands and troubleshooting:
+[`docs/OPTION_B.md`](docs/OPTION_B.md).
+
 ## Requirements set
 
 | Requirement | Status |
@@ -87,6 +128,23 @@ TABLET=xhci ./tools/run.sh     # qemu-xhci + usb-tablet
 # Fixed tablet offset (guest never mixes relative/absolute deltas):
 TABLET_DX=8 TABLET_DY=-4 ./tools/run.sh
 ```
+
+VirtualBox (native path A, Intel/AMD host): create a 32-bit Linux VM and attach
+`vibecoded-os-rust-i386.iso` as the DVD, then boot it:
+
+```bash
+VBoxManage createvm --name GooseOS-Native --ostype Linux26 --register
+VBoxManage modifyvm GooseOS-Native --memory 512 --vram 64 \
+    --graphicscontroller vmsvga --mouse usbtablet --usb on --boot1 dvd
+VBoxManage storagectl GooseOS-Native --name SATA --add sata \
+    --controller IntelAhci --bootable on
+VBoxManage storageattach GooseOS-Native --storagectl SATA --port 0 --device 0 \
+    --type dvddrive --medium vibecoded-os-rust-i386.iso
+VBoxManage startvm GooseOS-Native --type gui
+```
+
+For the Option B Linux image in VirtualBox/QEMU, use `tools/run_linux_vbox.sh`
+and `tools/run_linux_qemu.sh` (see [Two build paths](#two-build-paths)).
 
 Serial (COM1) logs memory, PCI, sound, networking, framebuffer, and key presses.
 Test sound capture: `-audiodev wav,id=a0,path=sound.wav`. The kernel plays a
@@ -206,7 +264,7 @@ CachyOS
 - `no_std` can't parse TTF, so `tools/gen_fonts.py` (Pillow) **pre-rasterizes tightly cropped glyphs -> bitmap atlas** `src/fonts_generated.rs` at build. Four real pixel sizes (**11/14/18/24**), each glyph with ink box + bearings + advance; MSB-first byte packing fixes the old out-of-range-shift garbling. `src/font.rs` exposes `TextSize::{Small,Body,Title,Display}`, `FontFace::{ProductSans,ProductSansBold,ProductSansItalic,ProductSansBoldItalic,Marlett}`, `draw_str`, `draw_str_centered`, `draw_str_right`, `str_width`, `draw_marlett`. UI text is positioned by its **first visible pixel**, so sizes/baselines/alignment are consistent. **Marlett** is still used for the window-close glyph.
 
 ## Apps + icons
-- The dock/start menu launches **11 in-kernel apps**. New interactive ones: **Calculator** (click keys), **Notes** (NEXT pages), **Paint** (drag + palette), **System Monitor** (heap/cache/render stats). Existing Terminal/Files/Browser/Sound/Network/Settings/About also render real content.
+- The dock/start menu launches **37 in-kernel apps** (see `src/apps.rs::AppKind`). Interactive ones include **Calculator** (click keys), **Notes** (NEXT pages), **Paint** (drag + palette), **System Monitor** (heap/cache/render stats), **Piano**, **Dice/Coin Flip**, **Calendar**, **Stopwatch** and **Games**. The Option B Linux shell mirrors the same 37-app catalog (`linux/goose-shell`), verifiable with `--all-apps`.
 - Dock/menu icons are **12×12 hand-authored pixel art** with per-app colors (`src/ui.rs: icon_art`), nearest-neighbour scaled so they stay crisp. Windows use **two soft translucent shadow passes**, a top sheen, a separator line and an app-colored accent dot instead of the old hard black box.
 
 ## Python + rewrite

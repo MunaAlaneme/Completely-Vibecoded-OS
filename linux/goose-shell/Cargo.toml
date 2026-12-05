@@ -1,0 +1,14 @@
+[package]
+name = "goose-shell"
+version = "0.1.0"
+edition = "2021"
+description = "Goose Shell: Windows-11-style userspace shell for Linux (option B)"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
