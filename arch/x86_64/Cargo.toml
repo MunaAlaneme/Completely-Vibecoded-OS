@@ -1,0 +1,9 @@
+[package]
+name = "goose_x86_64"
+version = "0.1.0"
+edition = "2021"
+[[bin]]
+name = "goose_x86_64"
+path = "src/main.rs"
+[profile.release]
+panic = "abort"

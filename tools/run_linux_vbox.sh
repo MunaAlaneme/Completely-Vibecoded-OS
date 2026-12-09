@@ -119,6 +119,7 @@ if vm_exists; then
         --memory "$MEM" \
         --vram "$VRAM" \
         --graphicscontroller vmsvga \
+        --accelerate3d off \
         --mouse usbtablet \
         || die "could not update VM settings: $VM (try RECREATE=1)"
 else
@@ -133,6 +134,8 @@ else
         --memory "$MEM" \
         --vram "$VRAM" \
         --graphicscontroller vmsvga \
+        --accelerate3d off \
+        --firmware bios \
         --ioapic on \
         --pae on \
         --boot1 dvd \

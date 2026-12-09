@@ -1,0 +1,10 @@
+package main
+
+/*
+#cgo LDFLAGS: -L. -lrust_square
+double rust_square(double x);
+*/
+import "C"
+import "fmt"
+
+func main() { fmt.Println(C.rust_square(C.double(3))) }

@@ -107,7 +107,8 @@ say "kernel: $LINUX_DIR"
 say "arch:   $KARCH (toolchain: $TOOLCHAIN), output: $KBUILD_OUT, jobs: $JOBS"
 
 # shellcheck disable=SC2086
-"$GMAKE" -C "$LINUX_DIR" O="$KBUILD_OUT" $MAKE_ARGS defconfig || {
+DEFCONFIG="${DEFCONFIG:-defconfig}"   # e.g. cachyos_defconfig when the CachyOS tree ships it
+"$GMAKE" -C "$LINUX_DIR" O="$KBUILD_OUT" $MAKE_ARGS "$DEFCONFIG" || {
     echo "" >&2
     echo "defconfig failed. Common causes:" >&2
     echo "  - LINUX_DIR is not a kernel source tree (needs Makefile/Kconfig/arch/x86)" >&2
@@ -122,6 +123,11 @@ if [ -f "$UI_FRAGMENT" ]; then
     say "merging UI config fragment: $UI_FRAGMENT"
     printf '\n' >> "$KBUILD_OUT/.config"
     cat "$UI_FRAGMENT" >> "$KBUILD_OUT/.config"
+    # Wi-Fi is optional (large): merge only when WIFI=1.
+    if [ "${WIFI:-0}" = 1 ] && [ -f "$HERE/linux_wifi.config" ]; then
+        say "merging Wi-Fi config fragment (WIFI=1)"
+        cat "$HERE/linux_wifi.config" >> "$KBUILD_OUT/.config"
+    fi
     # olddefconfig resolves duplicate symbols and drops unavailable ones.
     # shellcheck disable=SC2086
     "$GMAKE" -C "$LINUX_DIR" O="$KBUILD_OUT" $MAKE_ARGS olddefconfig || {

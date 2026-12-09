@@ -1,6 +1,6 @@
 [package]
 name = "goose-shell"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Goose Shell: Windows-11-style userspace shell for Linux (option B)"
 license = "MIT"

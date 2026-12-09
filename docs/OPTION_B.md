@@ -95,6 +95,26 @@ sh tools/build_linux.sh --archs x86_64 --iso
 out-linux-x86_64/goose-linux-x86_64.iso
 ```
 
+Both ISOs (64-bit and 32-bit) in one run:
+
+```sh
+sh tools/build_linux.sh --archs "x86_64 x86" --iso
+# or on macOS via the container:
+sh tools/build_linux_docker.sh --archs "x86_64 x86" --iso
+```
+
+> **Disk space:** the kernel source is ~1.5 GB and an out-of-tree build plus
+> modules and ISO needs several GB more. Allow **~10 GB free** for both
+> arches. The Docker wrapper refuses to start below 8 GB free
+> (`NEED_GB=N` overrides) so a half-finished build cannot destroy a fetched
+> source tree.
+
+The appliance kernel is **module-free** (`CONFIG_MODULES` off): everything the
+shell needs is built in, the initramfs loads no modules, and the i386 link
+avoids third-party module helper symbols. The 32-bit ISO uses a 32-bit
+BusyBox and a statically linked `i686` shell; the Docker wrapper installs the
+`i686-unknown-linux-gnu` Rust target and 32-bit libc automatically.
+
 For 32-bit:
 
 ```sh
@@ -143,6 +163,15 @@ It runs `ubuntu:24.04` as `linux/amd64`, installs clang/LLVM/GNU make/GRUB/
 BusyBox/Rust, and builds into the same `out-linux-x86_64/` paths. On Apple
 Silicon the kernel build runs under x86 emulation, so the first build is slow
 (often 30–90 minutes); later builds reuse the Cargo/rustup volumes.
+
+> **Why the source lives in a Docker volume:** macOS APFS is case-insensitive
+> by default, and the kernel tree contains files that differ only by case
+> (`xt_TCPMSS.c` vs `xt_tcpmss.c`, ...). Extracted on APFS they overwrite each
+> other and the build dies with `No rule to make target
+> 'net/netfilter/xt_TCPMSS.o'`. The wrapper keeps the kernel source and build
+> output in the `goose-linux-work` volume (ext4, case-sensitive) and copies
+> only `bzImage-*`, `*.iso` and the shell binary back to the checkout. On a
+> Linux host with a case-sensitive filesystem this is not needed.
 
 `CLEAN=1` wipes `out-linux-*` first; the wrapper already removes stale `kbuild`
 directories created by a failed macOS build. Artifacts are chowned back to your
@@ -230,9 +259,35 @@ Three pieces work together:
    draws the Blue Bliss desktop, taskbar, Start menu and windows, and reads
    `/dev/input/event*` for the mouse and keyboard.
 
-The UI is the same 37-app Windows-11-style shell used by the native build:
-taskbar + Start, rounded windows, min/max/close, drag/resize/snap, clock/date,
-scrollbars, bitmap Product Sans text and the Blue Bliss wallpaper.
+The UI is the Windows-11-style shell used by the native build (37 apps) plus
+eighteen Linux-only apps (Snake, Mines, Mail, Camera, Music, 2048, Pong,
+Memory, Gallery, World Clock, Stocks, Tetris, Breakout, Whack, Typing, Puzzle 15, Simon, Metronome) for 55 total.
+It has a glass taskbar and Start menu, rounded windows with min/max/close,
+drag/resize/snap, clock/date, scrollbars, bitmap Product Sans text and the
+Blue Bliss wallpaper, plus startup, lock, shutdown and restart screens.
+
+Presentation is incremental: the shell only redraws when something changes
+(idle frames cost nothing), pointer motion repaints just the affected regions
+(old/new cursor, hovered taskbar/menu/window), and the framebuffer presenter
+compares each row with the previous frame and writes only changed rows to
+`/dev/fb0`. The glass blur uses running sums (O(area) instead of
+O(area × radius)). The loop targets **120 FPS** and stays responsive in VMs
+where full-frame writes are slow.
+
+The QEMU window is freely resizable: the display uses `zoom-to-fit` (cocoa on
+macOS, GTK on Linux), and the shell re-probes the framebuffer size at runtime,
+resizing its surfaces if the guest resolution changes (e.g. VirtualBox
+autofit). Boot is silent (`quiet loglevel=0`, no GRUB menu delay), so no
+kernel log lines flicker before the shell appears; a verbose GRUB entry is
+kept for debugging.
+
+Sound, Wi-Fi and `.exe` support:
+
+| Feature | How |
+|---|---|
+| **Sound** | Kernel `SND_PCM_OSS` + Intel HDA/AC'97; the shell writes 16-bit stereo PCM to `/dev/dsp` on a background thread (Piano notes, unlock chime). |
+| **Wi-Fi** | Optional kernel fragment `tools/linux_wifi.config` (`WIFI=1`); Network app lists interfaces with MAC, operstate, Wi-Fi detection and signal (`/proc/net/wireless`). QEMU/VBox don't emulate Wi-Fi; real adapters need firmware in the rootfs. |
+| **`.exe`** | Terminal runs real commands in `/bin/sh`; `.exe` targets go through Wine when installed. Kernel has `BINFMT_MISC` (+ `/init` registers Wine if present). |
 
 ### If a VM shows a black screen
 
@@ -282,11 +337,11 @@ The kernel build never pollutes the source tree (`O=out-linux-<arch>/kbuild`).
 
 | Module | Role |
 |---|---|
-| `surface.rs` | clipped software surface, rounded rects, glass, blend |
+| `surface.rs` | clipped software surface, rounded rects, backdrop blur, liquid glass, shadows |
 | `font.rs` + `font_generated.rs` | transferred Product Sans AA bitmap atlas (11/14/18/26) |
 | `wallpaper.rs` + `wallpaper_data.rs` | transferred Blue Bliss 256×144, bilinear scaled |
-| `ui.rs` / `ui_draw.rs` | window manager, taskbar, start menu, z-order, drag/resize |
-| `app_*.rs` | 37 app surfaces + shared layout/hit-testing |
+| `ui.rs` / `ui_draw.rs` | window manager, boot/lock/power phases, glass taskbar + Start, z-order, drag/resize |
+| `app_*.rs` | 55 app surfaces + shared layout/hit-testing |
 | `fb.rs` | `/dev/fb0` presenter (16/32 bpp) + headless PPM |
 | `input.rs` | evdev keyboard/mouse/wheel → shell events |
 | `main.rs` | CLI, ~240 FPS loop, demo mode |
@@ -300,12 +355,38 @@ cargo run --release -- --width 1920 --height 1080 --demo \
     --ppm /tmp/goose.ppm --frames 3
 ```
 
-Open every one of the 37 catalog apps (cascaded) to verify the full set:
+Open every one of the 42 catalog apps (cascaded) to verify the full set:
 
 ```sh
 cargo run --release -- --width 1920 --height 1080 --all-apps \
     --ppm /tmp/goose-all.ppm --frames 2
 ```
+
+Render the startup, lock, desktop and power screens headlessly:
+
+```sh
+for s in boot lock desktop shutdown restart; do
+  cargo run --release -- --width 1920 --height 1080 --frames 2 \
+      --screen "$s" --ppm "/tmp/goose-$s.ppm"
+done
+```
+
+Open one app by title prefix, or advance a screen's animation:
+
+```sh
+cargo run --release -- --app snake --frames 2 --ppm /tmp/snake.ppm
+cargo run --release -- --app mail  --frames 2 --ppm /tmp/mail.ppm
+cargo run --release -- --screen boot --phase-t 1.5 --frames 2 --ppm /tmp/boot.ppm
+```
+
+CLI summary: `--width --height --ppm --fb --no-fb --frames --bench --demo
+--all-apps --menu --app NAME --screen S --phase-t SECS`.
+
+The desktop and Start menu use real backdrop blur (`Surface::liquid_glass`),
+a floating dock-style taskbar, a 42-app Start menu, and Windows-11 caption
+buttons. The lock screen shows a scaled clock; the startup screen has a spinner
+and progress bar; Restart/Shut down animate a spinner card before returning to
+the boot screen.
 
 ## What is real vs. staged
 
@@ -315,9 +396,21 @@ cargo run --release -- --width 1920 --height 1080 --all-apps \
 * Out-of-tree LLVM kernel build for x86_64 and i386, module staging.
 * The Windows-11-style shell compiles and renders headless (verified
   1920×1080 PPM: blue-bliss wallpaper, taskbar, windows, cursor).
+* Startup, lock, shutdown and restart screens (spinner, progress bar, scaled
+  lock clock, glass power card) plus a liquid-glass taskbar and Start menu. All
+  five screens render headless at 1920×1080 and 1280×720.
 * Framebuffer + evdev paths on Linux; systemd/BusyBox autostart units staged.
 * QEMU/VirtualBox runners and a UI kernel-config fragment (`linux_ui.config`)
   that guarantees `/dev/fb0` + evdev on QEMU/VBox/VMware virtual displays.
+* Both bootable ISOs built and verified booting in QEMU on macOS
+  (`goose-linux-x86_64.iso`, `goose-linux-x86.iso`): the Windows-11-style
+  shell comes up on the framebuffer with the glass Start menu and 55 apps.
+  `tools/qemu_shot.sh` captures the running VM screen headlessly via QMP.
+* Runs with as little as **96 MB RAM** (verified in QEMU: desktop and Start
+  menu fully usable). The native Goose OS path keeps its ~100 MB target:
+  `MEM=96 sh tools/run_linux_qemu.sh`.
+* Responsive presentation: the shell skips draw/present when nothing changed,
+  and the framebuffer presenter writes only changed rows to `/dev/fb0`.
 
 **Still to add for a full distro**
 

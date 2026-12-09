@@ -8,6 +8,8 @@ pub enum Action {
     None,
     Open(App),
     Quit,
+    Reboot,
+    PowerOff,
 }
 
 pub fn click_app(app: App, r: Rect, st: &mut State, x: i32, y: i32) -> Action {
@@ -20,7 +22,29 @@ pub fn click_app(app: App, r: Rect, st: &mut State, x: i32, y: i32) -> Action {
                 }
             }
         }
-        App::Settings => {
+        App::Settings | App::Theme => {
+            // Display picker (dropdowns + lists), shared layout with rendering.
+            let body = Rect::new(r.x, r.y + 44, r.w, r.h - 44);
+            let res_btn = L::display_res_btn(body);
+            let dpi_btn = L::display_dpi_btn(body);
+            if res_btn.contains(x, y) { st.display_menu = if st.display_menu == 1 { 0 } else { 1 }; return Action::None; }
+            if dpi_btn.contains(x, y) { st.display_menu = if st.display_menu == 2 { 0 } else { 2 }; return Action::None; }
+            if st.display_menu == 1 {
+                for (i, o) in L::display_res_options(body).iter().enumerate() {
+                    if o.contains(x, y) {
+                        let (w, h) = crate::state::DISPLAY_RESOLUTIONS[i];
+                        st.display_resolution = i;
+                        st.requested_resolution = Some((w, h));
+                        st.display_menu = 0;
+                        return Action::None;
+                    }
+                }
+            }
+            if st.display_menu == 2 {
+                for (i, o) in L::display_dpi_options(body).iter().enumerate() {
+                    if o.contains(x, y) { st.dpi = i; st.display_menu = 0; return Action::None; }
+                }
+            }
             for (i, sw) in L::accent_swatches(r).iter().enumerate() {
                 if sw.contains(x, y) {
                     st.accent = L::ACCENTS[i];
@@ -41,18 +65,21 @@ pub fn click_app(app: App, r: Rect, st: &mut State, x: i32, y: i32) -> Action {
         }
         App::Files => {
             let list = L::files_list(r);
+            let preview_open = !st.files.preview.is_empty();
+            let pv = if list.w > 480 { Rect::new(list.x + list.w / 2, list.y, list.w / 2, list.h) } else { list };
+            if preview_open && pv.contains(x, y) { return Action::None; }
             if list.contains(x, y) {
                 let row = (y - list.y) / L::FILES_ROW;
                 let idx = st.files.scroll + row;
                 if idx >= 0 && (idx as usize) < st.files.entries.len() {
                     let i = idx as usize;
-                    if i == st.files.sel && st.files.entries[i].dir {
-                        st.files.activate(i);
+                    let was_sel = i == st.files.sel;
+                    st.files.sel = i;
+                    // dirs open on repeat click; files preview on first click
+                    if st.files.entries[i].dir {
+                        if was_sel { st.files.activate(i); }
                     } else {
-                        st.files.sel = i;
-                        if st.files.entries[i].dir {
-                            st.files.activate(i);
-                        }
+                        st.files.activate(i);
                     }
                 }
             }
@@ -72,6 +99,43 @@ pub fn click_app(app: App, r: Rect, st: &mut State, x: i32, y: i32) -> Action {
                 cal_step(st, -1);
             } else if next.contains(x, y) {
                 cal_step(st, 1);
+            }
+        }
+        App::UnitConverter => {
+            let body = Rect::new(r.x, r.y + 44, r.w, r.h - 44);
+            let kinds_n = 3;
+            let w = (body.w - 32 - 8 * 2) / kinds_n;
+            for i in 0..kinds_n {
+                let b = Rect::new(body.x + 16 + i * (w + 8), body.y + 8, w, 30);
+                if b.contains(x, y) { st.unit_kind = i as usize; return Action::None; }
+            }
+        }
+        App::RockPaperScissors => {
+            let body = Rect::new(r.x, r.y + 44, r.w, r.h - 44);
+            let w = (body.w - 32 - 8 * 2) / 3;
+            for i in 0..3 {
+                let b = Rect::new(body.x + 16 + i * (w + 8), body.y + 18, w, 42);
+                if b.contains(x, y) { st.rps.choose(i as usize); return Action::None; }
+            }
+        }
+        App::PasswordGen => {
+            let body = Rect::new(r.x, r.y + 44, r.w, r.h - 44);
+            let field = Rect::new(body.x + 16, body.y + 20, body.w - 32, 44);
+            let b = Rect::new(body.x + body.w / 2 - 70, field.bottom() + 24, 140, 32);
+            if b.contains(x, y) { st.password = crate::state::random_password(16); }
+        }
+        App::Timer => {
+            let body = Rect::new(r.x, r.y + 44, r.w, r.h - 44);
+            for (i, b) in L::timer_buttons(body).iter().enumerate() {
+                if b.contains(x, y) {
+                    match i {
+                        0 => st.timer.toggle(),
+                        1 => st.timer.reset(),
+                        2 => st.timer.add_minute(),
+                        _ => st.timer.sub_minute(),
+                    }
+                    return Action::None;
+                }
             }
         }
         App::Stopwatch => {
@@ -123,6 +187,7 @@ pub fn click_app(app: App, r: Rect, st: &mut State, x: i32, y: i32) -> Action {
                 if k.r.contains(x, y) {
                     st.kb_last = k.note.to_string();
                     st.status = format!("Note {}", k.note);
+                    st.audio.tone(crate::audio::note_freq(k.note), 240);
                     return Action::None;
                 }
             }
@@ -130,6 +195,7 @@ pub fn click_app(app: App, r: Rect, st: &mut State, x: i32, y: i32) -> Action {
                 if k.r.contains(x, y) {
                     st.kb_last = k.note.to_string();
                     st.status = format!("Note {}", k.note);
+                    st.audio.tone(crate::audio::note_freq(k.note), 240);
                     return Action::None;
                 }
             }
@@ -186,8 +252,140 @@ pub fn click_app(app: App, r: Rect, st: &mut State, x: i32, y: i32) -> Action {
             let bx = r.x + 40;
             let bw = r.w - 80;
             let by = r.y + 120;
-            if Rect::new(bx, by, bw, 44).contains(x, y) || Rect::new(bx, by + 56, bw, 44).contains(x, y) {
-                return Action::Quit;
+            if Rect::new(bx, by, bw, 44).contains(x, y) {
+                return Action::Reboot;
+            }
+            if Rect::new(bx, by + 56, bw, 44).contains(x, y) {
+                return Action::PowerOff;
+            }
+        }
+        App::Snake => {
+            if !st.snake.alive {
+                st.snake.reset();
+            }
+        }
+        App::Mines => {
+            if L::mines_flag_button(r).contains(x, y) {
+                st.mines.flag_mode = !st.mines.flag_mode;
+                return Action::None;
+            }
+            for (i, c) in L::mines_cells(r).iter().enumerate() {
+                if c.contains(x, y) {
+                    if st.mines.over || st.mines.won {
+                        st.mines.reset();
+                    } else {
+                        st.mines.click(i, st.mines.flag_mode);
+                    }
+                    return Action::None;
+                }
+            }
+        }
+        App::Mail => {
+            for (i, row) in L::mail_rows(r).iter().enumerate() {
+                if row.contains(x, y) {
+                    st.mail_sel = i;
+                    return Action::None;
+                }
+            }
+        }
+        App::Camera => {
+            if L::camera_shutter(r).contains(x, y) {
+                st.snap_camera();
+            }
+        }
+        App::Music => {
+            if L::music_play(r).contains(x, y) {
+                st.toggle_music();
+            }
+        }
+        App::G2048 => {
+            if st.g2048.over && r.contains(x, y) {
+                st.g2048.reset();
+            }
+        }
+        App::Memory => {
+            for (i, c) in L::memory_cards(r).iter().enumerate() {
+                if c.contains(x, y) {
+                    st.memory.flip(i);
+                    return Action::None;
+                }
+            }
+        }
+        App::Gallery => {
+            for (i, t) in L::gallery_thumbs(r).iter().enumerate() {
+                if t.contains(x, y) {
+                    st.gallery_sel = i;
+                    return Action::None;
+                }
+            }
+        }
+        App::WorldClock => {
+            for (i, row) in L::world_rows(r).iter().enumerate() {
+                if row.contains(x, y) {
+                    st.wc_sel = i;
+                    return Action::None;
+                }
+            }
+        }
+        App::Stocks => {
+            for (i, row) in L::stocks_rows(r).iter().enumerate() {
+                if row.contains(x, y) {
+                    st.stocks_sel = i;
+                    return Action::None;
+                }
+            }
+        }
+        App::Tetris => {
+            if !st.tetris.alive {
+                st.tetris.reset();
+            }
+        }
+        App::Whack => {
+            for (i, h) in L::whack_holes(r).iter().enumerate() {
+                if h.contains(x, y) {
+                    st.whack.whack(i);
+                    return Action::None;
+                }
+            }
+        }
+        App::Typing => {
+            st.typing.reset();
+        }
+        App::Puzzle15 => {
+            if st.puzzle.won() {
+                st.puzzle.reset();
+                return Action::None;
+            }
+            for (i, c) in L::puzzle_cells(r).iter().enumerate() {
+                if c.contains(x, y) {
+                    st.puzzle.click(i);
+                    return Action::None;
+                }
+            }
+        }
+        App::Simon => {
+            if !st.simon.alive {
+                st.simon.reset();
+                return Action::None;
+            }
+            for (i, p) in L::simon_pads(r).iter().enumerate() {
+                if p.contains(x, y) {
+                    if let Some(t) = st.simon.press(i) {
+                        st.audio.tone(t, 200);
+                    }
+                    return Action::None;
+                }
+            }
+        }
+        App::Metronome => {
+            let b = L::metronome_buttons(r);
+            if b[0].contains(x, y) {
+                st.metronome.bpm = st.metronome.bpm.saturating_sub(5).max(30);
+            } else if b[1].contains(x, y) {
+                st.metronome.running = !st.metronome.running;
+                st.metronome.acc = 0.0;
+            } else if b[2].contains(x, y) {
+                st.metronome.bpm = (st.metronome.bpm + 5).min(300);
             }
         }
         _ => {}
@@ -213,7 +411,9 @@ fn calc_key(st: &mut State, k: &str) {
         "%" => st.calc.pct(),
         "=" => st.calc.equals(),
         "." => st.calc.dot(),
-        "/" | "*" | "-" | "+" => st.calc.operator(k.chars().next().unwrap()),
+        "/" | "*" | "-" | "+" => {
+                if let Some(op) = k.chars().next() { st.calc.operator(op); }
+            }
         d => {
             if let Some(c) = d.chars().next() {
                 if c.is_ascii_digit() {

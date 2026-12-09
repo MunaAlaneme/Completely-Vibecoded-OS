@@ -29,9 +29,8 @@ say() { echo "[linux-source] $*"; }
 
 case "$DEST" in /*) ;; *) DEST="$PWD/$DEST" ;; esac
 
-if [ -e "$DEST" ]; then
-    [ "$FORCE" = 1 ] || die "$DEST already exists (set FORCE=1 to replace)"
-    rm -rf "$DEST"
+if [ -e "$DEST" ] && [ "$FORCE" != 1 ]; then
+    die "$DEST already exists (set FORCE=1 to replace)"
 fi
 
 TMP="$DEST.tmp.$$"
@@ -61,6 +60,11 @@ unpack() {
     src=$(find "$TMP" -mindepth 1 -maxdepth 1 -type d | head -1)
     [ -n "$src" ] || die "archive had no top-level directory"
     verify_tree "$src" || die "archive is not a Linux kernel tree (no Makefile/Kconfig/arch/x86)"
+    # Only replace the old tree after a complete extraction + validation.
+    if [ -e "$DEST" ]; then
+        say "replacing existing tree: $DEST"
+        rm -rf "$DEST"
+    fi
     mv "$src" "$DEST"
     rmdir "$TMP" 2>/dev/null || true
     trap - EXIT HUP INT TERM

@@ -18,7 +18,10 @@
 # Environment:
 #   ARCH=x86_64|x86  MEM=2048  VGA=std  TABLET=usb|ps2|none
 #   ACCEL=auto|kvm|hvf|tcg  DISPLAY_BACKEND=default|none|cocoa|gtk|sdl
-#   SERIAL=stdio|none  UEFI=1  QEMU=/path/to/qemu-system-*
+#   SERIAL=auto|stdio|none  UEFI=1  SOUND=auto|0  AUDIODEV=coreaudio|pa|alsa
+#   GL=1 (GPU-assisted display via virtio-vga-gl)  DAEMON=1 (detach)
+#   STORAGE=1|/path.img  STORAGE_SIZE=512M  persistent disk at /mnt/disk
+#   QEMU=/path/to/qemu-system-*
 # =============================================================================
 set -eu
 
@@ -32,11 +35,18 @@ die() { echo "[run-linux-qemu] ERROR: $*" >&2; exit 1; }
 ARCH="${ARCH:-x86_64}"
 MEM="${MEM:-2048}"
 VGA="${VGA:-std}"
+RES="${RES:-1280x720}"
 TABLET="${TABLET:-usb}"
 ACCEL="${ACCEL:-auto}"
 DISPLAY_BACKEND="${DISPLAY_BACKEND:-default}"
-SERIAL="${SERIAL:-stdio}"
+SERIAL="${SERIAL:-auto}"
 UEFI="${UEFI:-0}"
+SOUND="${SOUND:-auto}"
+AUDIODEV="${AUDIODEV:-}"
+DAEMON="${DAEMON:-0}"
+GL="${GL:-0}"
+STORAGE="${STORAGE:-${DISK:-}}"       # disk image path; 1 = create ./goose-storage.img
+STORAGE_SIZE="${STORAGE_SIZE:-512M}" # size for newly created images
 HEADLESS=0
 ISO="${ISO:-}"
 
@@ -118,22 +128,56 @@ if [ "$host_arch" = arm64 ] || [ "$host_arch" = aarch64 ]; then
     warn "Apple Silicon / ARM host: x86 guest uses TCG emulation (works, but slow)."
 fi
 
-if [ "$HEADLESS" = 1 ] || [ "$DISPLAY_BACKEND" = none ]; then
+# Resizable window: zoom-to-fit scales the guest framebuffer into whatever
+# window size you drag it to (the guest keeps its native resolution).
+case "$DISPLAY_BACKEND" in
+    none)    DISPLAY_ARGS="-display none" ;;
+    default)
+        # Resolve to the host's native backend WITH zoom-to-fit, so dragging
+        # the window to any size scales the guest UI instead of clipping it.
+        if [ "$host_os" = Darwin ]; then
+            DISPLAY_ARGS="-display cocoa,zoom-to-fit=on"
+        elif [ "$host_os" = Linux ]; then
+            DISPLAY_ARGS="-display gtk,zoom-to-fit=on"
+        else
+            DISPLAY_ARGS="-display default"
+        fi
+        ;;
+    cocoa)   DISPLAY_ARGS="-display cocoa,zoom-to-fit=on" ;;
+    gtk)     DISPLAY_ARGS="-display gtk,zoom-to-fit=on" ;;
+    sdl)     DISPLAY_ARGS="-display sdl,zoom-to-fit=on" ;;
+    *)       DISPLAY_ARGS="-display $DISPLAY_BACKEND" ;;
+esac
+if [ "$HEADLESS" = 1 ]; then
     DISPLAY_ARGS="-display none"
-else
-    DISPLAY_ARGS="-display $DISPLAY_BACKEND"
 fi
 
 case "$SERIAL" in
+    auto)
+        # -serial stdio exits immediately when stdin is not a terminal.
+        if [ -t 0 ]; then SERIAL_ARGS="-serial stdio"; else SERIAL_ARGS="-serial none"; fi
+        ;;
     stdio) SERIAL_ARGS="-serial stdio" ;;
     none)  SERIAL_ARGS="-serial none" ;;
-    *)     die "SERIAL must be stdio or none (got '$SERIAL')" ;;
+    file:*) SERIAL_ARGS="-serial $SERIAL" ;;
+    *)     die "SERIAL must be auto, stdio, none or file:PATH (got '$SERIAL')" ;;
 esac
 
 case "$TABLET" in
     usb|xhci) TABLET_ARGS="-device qemu-xhci -device usb-tablet" ;;
     ps2|none|"") TABLET_ARGS="" ;;
     *) die "TABLET must be usb, ps2 or none (got '$TABLET')" ;;
+esac
+
+SOUND_ARGS=""
+case "$SOUND" in
+    0|off|none) ;;
+    *)
+        if [ -z "$AUDIODEV" ]; then
+            if [ "$host_os" = Darwin ]; then AUDIODEV=coreaudio; else AUDIODEV=pa; fi
+        fi
+        SOUND_ARGS="-audiodev $AUDIODEV,id=a0 -device intel-hda -device hda-output,audiodev=a0"
+        ;;
 esac
 
 UEFI_ARGS=""
@@ -161,11 +205,88 @@ say "accel:    $ACCEL"
 say "display:  $DISPLAY_BACKEND"
 say "memory:   ${MEM}M   vga: $VGA   tablet: $TABLET"
 
+# GPU-assisted display: virtio-vga-gl hands scanout to the host GPU
+# (the shell itself still rasterizes in software). Needs a QEMU build with
+# virgl + a GL-capable display backend (sdl/gtk on Linux; often unavailable
+# in Homebrew macOS builds), and a kernel with DRM_VIRTIO_GPU.
+if [ "$GL" = 1 ]; then
+    has_virgl=0
+    has_sdl=0
+    has_gtk=0
+    "$QEMU" -device help 2>/dev/null | grep -q 'virtio-vga-gl' && has_virgl=1
+    "$QEMU" -display help 2>/dev/null | grep -qx 'sdl' && has_sdl=1
+    "$QEMU" -display help 2>/dev/null | grep -qx 'gtk' && has_gtk=1
+
+    if [ "$has_virgl" = 0 ]; then
+        warn "GL=1 requested but this QEMU build has no virtio-vga-gl device; falling back to software display."
+        VGA_ARGS="-vga $VGA"
+    elif [ "$has_sdl" = 1 ]; then
+        VGA_ARGS="-device virtio-vga-gl"
+        DISPLAY_ARGS="-display sdl,gl=on,zoom-to-fit=on"
+    elif [ "$has_gtk" = 1 ]; then
+        VGA_ARGS="-device virtio-vga-gl"
+        DISPLAY_ARGS="-display gtk,gl=on,zoom-to-fit=on"
+    else
+        warn "GL=1 requested but no GL-capable display backend (sdl/gtk) is available in this QEMU build; falling back to software display."
+        warn "On macOS Homebrew qemu lacks virgl/SDL GL; GPU-assisted scanout works on Linux hosts with SDL/GTK QEMU builds."
+        VGA_ARGS="-vga $VGA"
+    fi
+else
+    # std/virtio VGA with extra video memory for high resolutions.
+    if [ "$VGA" = "std" ] || [ "$VGA" = "qxl" ]; then
+        VGA_ARGS="-vga $VGA -global VGA.vgamem_mb=64"
+    elif [ "$VGA" = "virtio" ]; then
+        VGA_ARGS="-device virtio-vga,xres=${RES%x*},yres=${RES#*x} -global VGA.vgamem_mb=64"
+    else
+        VGA_ARGS="-vga $VGA"
+    fi
+fi
+
+STORAGE_ARGS=""
+if [ -n "$STORAGE" ]; then
+    STORAGE_IMAGE="$STORAGE"
+    if [ "$STORAGE" = "1" ] || [ "$STORAGE" = "on" ] || [ "$STORAGE" = "tmp" ]; then
+        STORAGE_IMAGE="$ROOT/goose-storage.img"
+    fi
+    case "$STORAGE_IMAGE" in /*) ;; *) STORAGE_IMAGE="$PWD/$STORAGE_IMAGE" ;; esac
+    if [ ! -f "$STORAGE_IMAGE" ]; then
+        say "creating storage image: $STORAGE_IMAGE ($STORAGE_SIZE)"
+        if command -v qemu-img >/dev/null 2>&1; then
+            qemu-img create -f raw "$STORAGE_IMAGE" "$STORAGE_SIZE" >/dev/null
+        else
+            die "qemu-img not found; create $STORAGE_IMAGE yourself or install QEMU utilities"
+        fi
+        # Best-effort format ONLY because this file was just created.
+        if command -v mkfs.ext4 >/dev/null 2>&1; then
+            mkfs.ext4 -F "$STORAGE_IMAGE" >/dev/null 2>&1 || warn "mkfs.ext4 failed; image left blank"
+        elif command -v mkfs.fat >/dev/null 2>&1; then
+            mkfs.fat "$STORAGE_IMAGE" >/dev/null 2>&1 || warn "mkfs.fat failed; image left blank"
+        elif command -v mkfs.vfat >/dev/null 2>&1; then
+            mkfs.vfat "$STORAGE_IMAGE" >/dev/null 2>&1 || warn "mkfs.vfat failed; image left blank"
+        elif command -v newfs_msdos >/dev/null 2>&1; then
+            newfs_msdos "$STORAGE_IMAGE" >/dev/null 2>&1 || warn "newfs_msdos failed; image left blank"
+        else
+            warn "no mkfs.ext4/mkfs.fat/newfs_msdos found; image left blank (format it before use)"
+        fi
+    fi
+    STORAGE_ARGS="-drive file=$STORAGE_IMAGE,format=raw,if=virtio"
+fi
+
+DAEMON_ARGS=""
+if [ "$DAEMON" = 1 ]; then
+    if [ "$DISPLAY_ARGS" = "-display none" ]; then
+        DAEMON_ARGS="-daemonize"
+    else
+        warn "DAEMON=1 ignored with a GUI display (macOS cannot fork after Cocoa starts)"
+    fi
+fi
+
 # shellcheck disable=SC2086
 exec "$QEMU" \
     -name "Goose OS (Linux $QARCH)" \
     -m "$MEM" \
-    -vga "$VGA" \
+    $VGA_ARGS \
+    $DAEMON_ARGS \
     -boot d \
     -rtc base=localtime \
     -no-reboot \
@@ -173,5 +294,7 @@ exec "$QEMU" \
     $DISPLAY_ARGS \
     $SERIAL_ARGS \
     $TABLET_ARGS \
+    $SOUND_ARGS \
     $UEFI_ARGS \
+    $STORAGE_ARGS \
     -cdrom "$ISO"

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Goose session for X/login managers. Existing CachyOS sessions remain installed.
+exec @PREFIX@/bin/goose-shell --fb

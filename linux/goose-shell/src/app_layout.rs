@@ -199,6 +199,193 @@ pub fn piano_keys(r: Rect) -> Vec<PianoKey> {
     keys
 }
 
+pub fn snake_board(r: Rect) -> Rect {
+    let top = r.y + 44;
+    let side = (r.w - 16).min(((r.h - top + r.y - 12) * 22) / 15);
+    let bw = side;
+    let bh = (side * 15) / 22;
+    Rect::new(r.x + (r.w - bw) / 2, top + ((r.bottom() - top - bh) / 2).max(0), bw, bh)
+}
+
+pub fn mines_cells(r: Rect) -> [Rect; 81] {
+    let side = (r.w.min(r.h) - 48).max(180);
+    let x0 = r.x + (r.w - side) / 2;
+    let y0 = r.y + 40 + ((r.h - 40 - side) / 2).max(0);
+    let cell = side / 9;
+    let mut out = [Rect::new(0, 0, 0, 0); 81];
+    for i in 0..81 {
+        let c = (i % 9) as i32;
+        let row = (i / 9) as i32;
+        out[i] = Rect::new(x0 + c * cell, y0 + row * cell, cell - 1, cell - 1);
+    }
+    out
+}
+
+pub fn mail_rows(r: Rect) -> [Rect; 5] {
+    let mut out = [Rect::new(0, 0, 0, 0); 5];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = Rect::new(r.x + 8, r.y + 44 + i as i32 * 56, r.w - 16, 50);
+    }
+    out
+}
+
+pub fn camera_shutter(r: Rect) -> Rect {
+    Rect::new(r.right() - 72, r.bottom() - 56, 48, 48)
+}
+
+pub fn camera_frame(r: Rect) -> Rect {
+    Rect::new(r.x + 10, r.y + 10, r.w - 20, r.h - 78)
+}
+
+pub fn music_bars(r: Rect) -> Rect {
+    Rect::new(r.x + 12, r.y + 44, r.w - 24, r.h - 100)
+}
+
+pub fn music_play(r: Rect) -> Rect {
+    Rect::new(r.x + 16, r.bottom() - 52, 120, 36)
+}
+
+pub fn mines_flag_button(r: Rect) -> Rect {
+    Rect::new(r.right() - 90, r.y + 8, 74, 26)
+}
+
+pub fn g2048_cells(r: Rect) -> [Rect; 16] {
+    let top = r.y + 54;
+    let side = (r.w - 24).min(r.h - (top - r.y) - 60).max(160);
+    let x0 = r.x + (r.w - side) / 2;
+    let cell = side / 4;
+    let mut out = [Rect::new(0, 0, 0, 0); 16];
+    for i in 0..16 {
+        let c = (i % 4) as i32;
+        let row = (i / 4) as i32;
+        out[i] = Rect::new(x0 + c * cell + 3, top + row * cell + 3, cell - 6, cell - 6);
+    }
+    out
+}
+
+pub fn pong_field(r: Rect) -> Rect {
+    Rect::new(r.x + 12, r.y + 48, r.w - 24, r.h - 64)
+}
+
+pub fn memory_cards(r: Rect) -> [Rect; 16] {
+    let side = (r.w - 40).min(r.h - 80).max(200);
+    let x0 = r.x + (r.w - side) / 2;
+    let y0 = r.y + 48;
+    let cell = side / 4;
+    let mut out = [Rect::new(0, 0, 0, 0); 16];
+    for i in 0..16 {
+        let c = (i % 4) as i32;
+        let row = (i / 4) as i32;
+        out[i] = Rect::new(x0 + c * cell + 4, y0 + row * cell + 4, cell - 8, cell - 8);
+    }
+    out
+}
+
+pub fn gallery_thumbs(r: Rect) -> [Rect; 6] {
+    let top = r.y + 48;
+    let area_h = ((r.h - 60) * 45) / 100;
+    let cw = (r.w - 24 - 16) / 3;
+    let ch = (area_h - 8) / 2;
+    let mut out = [Rect::new(0, 0, 0, 0); 6];
+    for i in 0..6 {
+        let c = (i % 3) as i32;
+        let row = (i / 3) as i32;
+        out[i] = Rect::new(r.x + 12 + c * (cw + 8), top + row * (ch + 8), cw, ch);
+    }
+    out
+}
+
+pub fn gallery_main(r: Rect) -> Rect {
+    let top = r.y + 48 + ((r.h - 60) * 45) / 100 + 18;
+    Rect::new(r.x + 12, top, r.w - 24, (r.bottom() - top - 12).max(60))
+}
+
+pub fn world_rows(r: Rect) -> [Rect; 8] {
+    let mut out = [Rect::new(0, 0, 0, 0); 8];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = Rect::new(r.x + 8, r.y + 46 + i as i32 * 46, r.w - 16, 42);
+    }
+    out
+}
+
+pub fn stocks_rows(r: Rect) -> [Rect; 6] {
+    let mut out = [Rect::new(0, 0, 0, 0); 6];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = Rect::new(r.x + 8, r.y + 46 + i as i32 * 54, r.w - 16, 48);
+    }
+    out
+}
+
+pub fn tetris_board(r: Rect) -> Rect {
+    let top = r.y + 48;
+    let cell = ((r.h - (top - r.y) - 44) / 20).min((r.w - 40) / 10).max(8);
+    let bw = cell * 10;
+    let bh = cell * 20;
+    Rect::new(r.x + (r.w - bw) / 2, top, bw, bh)
+}
+
+pub fn breakout_field(r: Rect) -> Rect {
+    Rect::new(r.x + 8, r.y + 44, r.w - 16, r.h - 52)
+}
+
+pub fn typing_field(r: Rect) -> Rect {
+    Rect::new(r.x + 16, r.y + 56, r.w - 32, 96)
+}
+
+pub fn puzzle_cells(r: Rect) -> [Rect; 16] {
+    let side = (r.w - 40).min(r.h - 90).max(180);
+    let x0 = r.x + (r.w - side) / 2;
+    let y0 = r.y + 48 + ((r.h - 48 - side) / 2).max(0);
+    let cell = side / 4;
+    let mut out = [Rect::new(0, 0, 0, 0); 16];
+    for i in 0..16 {
+        let c = (i % 4) as i32;
+        let row = (i / 4) as i32;
+        out[i] = Rect::new(x0 + c * cell + 3, y0 + row * cell + 3, cell - 6, cell - 6);
+    }
+    out
+}
+
+pub fn simon_pads(r: Rect) -> [Rect; 4] {
+    let side = (r.w - 48).min(r.h - 120).max(180);
+    let x0 = r.x + (r.w - side) / 2;
+    let y0 = r.y + 52;
+    let cell = side / 2;
+    let mut out = [Rect::new(0, 0, 0, 0); 4];
+    for (i, o) in out.iter_mut().enumerate() {
+        let c = (i % 2) as i32;
+        let row = (i / 2) as i32;
+        *o = Rect::new(x0 + c * cell + 5, y0 + row * cell + 5, cell - 10, cell - 10);
+    }
+    out
+}
+
+pub fn metronome_buttons(r: Rect) -> [Rect; 3] {
+    let y = r.bottom() - 64;
+    let w = 84;
+    let total = w * 3 + 16;
+    let x = r.x + (r.w - total) / 2;
+    [
+        Rect::new(x, y, w, 44),
+        Rect::new(x + w + 8, y, w, 44),
+        Rect::new(x + 2 * (w + 8), y, w, 44),
+    ]
+}
+
+pub fn whack_holes(r: Rect) -> [Rect; 9] {
+    let top = r.y + 52;
+    let side = (r.w - 40).min(r.h - (top - r.y) - 50).max(150);
+    let x0 = r.x + (r.w - side) / 2;
+    let cell = side / 3;
+    let mut out = [Rect::new(0, 0, 0, 0); 9];
+    for (i, o) in out.iter_mut().enumerate() {
+        let c = (i % 3) as i32;
+        let row = (i / 3) as i32;
+        *o = Rect::new(x0 + c * cell + 6, top + row * cell + 6, cell - 12, cell - 12);
+    }
+    out
+}
+
 pub fn keyboard_rows(r: Rect) -> Vec<(Rect, &'static str)> {
     let rows: [&[&'static str]; 3] = [
         &["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
@@ -218,4 +405,30 @@ pub fn keyboard_rows(r: Rect) -> Vec<(Rect, &'static str)> {
         }
     }
     out
+}
+
+// ---- Display picker (Settings) --------------------------------------------
+pub const DISPLAY_RESOLUTION_LABELS: [&str; 4] = ["1280x720", "1920x1080", "2560x1440", "3840x2160"];
+
+pub fn display_res_btn(r: Rect) -> Rect { Rect::new(r.x + 16, r.y + 240 + 22, (r.w - 32) / 2 - 8, 24) }
+pub fn display_dpi_btn(r: Rect) -> Rect { Rect::new(r.x + 24 + (r.w - 32) / 2, r.y + 240 + 22, (r.w - 32) / 2 - 8, 24) }
+
+pub fn display_res_options(r: Rect) -> Vec<Rect> {
+    let b = display_res_btn(r);
+    (0..4).map(|i| Rect::new(b.x, b.y + b.h + 4 + i * 22, b.w, 20)).collect()
+}
+pub fn display_dpi_options(r: Rect) -> Vec<Rect> {
+    let b = display_dpi_btn(r);
+    (0..3).map(|i| Rect::new(b.x, b.y + b.h + 4 + i * 22, b.w, 20)).collect()
+}
+
+pub fn timer_buttons(r: Rect) -> [Rect; 4] {
+    let y = r.bottom() - 64;
+    let w = (r.w - 16 - 8 * 3) / 4;
+    [
+        Rect::new(r.x + 8, y, w, 30),
+        Rect::new(r.x + 8 + (w + 8), y, w, 30),
+        Rect::new(r.x + 8 + (w + 8) * 2, y, w, 30),
+        Rect::new(r.x + 8 + (w + 8) * 3, y, w, 30),
+    ]
 }

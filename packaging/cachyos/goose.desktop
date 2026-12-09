@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Goose OS
+Comment=Goose Windows-11 + liquid-glass shell on CachyOS Linux
+Exec=@PREFIX@/bin/goose-session
+Type=XSession
+DesktopNames=Goose

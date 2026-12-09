@@ -32,7 +32,14 @@ the Docker wrapper — the macOS toolchain cannot build the kernel):
 ```sh
 sh tools/build_linux.sh --archs x86_64 --iso       # Linux host
 sh tools/build_linux_docker.sh --archs x86_64 --iso # macOS / Docker
+sh tools/build_linux_docker.sh --archs "x86_64 x86" --iso  # both ISOs
 ```
+
+> Needs ~10 GB free disk (kernel source + build output). The Docker wrapper
+> stops early if there is not enough space.
+>
+> The Linux image runs in as little as **96 MB RAM**:
+> `MEM=96 sh tools/run_linux_qemu.sh` (verified in QEMU).
 
 Then boot it with the Windows-11 shell as the first thing on screen:
 
@@ -45,7 +52,7 @@ ARCH=x86 sh tools/run_linux_qemu.sh         # i386 ISO
 The kernel config fragment `tools/linux_ui.config` guarantees `/dev/fb0` and
 evdev input for QEMU (`-vga std`), VirtualBox (VMSVGA) and VMware; the ISO
 `/init` execs `goose-shell --fb`, which draws the taskbar, Start menu, windows
-and all 37 apps. VirtualBox cannot run x86 guests on Apple Silicon — use QEMU
+and all 55 apps. VirtualBox cannot run x86 guests on Apple Silicon — use QEMU
 there. Full walkthrough, manual commands and troubleshooting:
 [`docs/OPTION_B.md`](docs/OPTION_B.md).
 
@@ -264,7 +271,7 @@ CachyOS
 - `no_std` can't parse TTF, so `tools/gen_fonts.py` (Pillow) **pre-rasterizes tightly cropped glyphs -> bitmap atlas** `src/fonts_generated.rs` at build. Four real pixel sizes (**11/14/18/24**), each glyph with ink box + bearings + advance; MSB-first byte packing fixes the old out-of-range-shift garbling. `src/font.rs` exposes `TextSize::{Small,Body,Title,Display}`, `FontFace::{ProductSans,ProductSansBold,ProductSansItalic,ProductSansBoldItalic,Marlett}`, `draw_str`, `draw_str_centered`, `draw_str_right`, `str_width`, `draw_marlett`. UI text is positioned by its **first visible pixel**, so sizes/baselines/alignment are consistent. **Marlett** is still used for the window-close glyph.
 
 ## Apps + icons
-- The dock/start menu launches **37 in-kernel apps** (see `src/apps.rs::AppKind`). Interactive ones include **Calculator** (click keys), **Notes** (NEXT pages), **Paint** (drag + palette), **System Monitor** (heap/cache/render stats), **Piano**, **Dice/Coin Flip**, **Calendar**, **Stopwatch** and **Games**. The Option B Linux shell mirrors the same 37-app catalog (`linux/goose-shell`), verifiable with `--all-apps`.
+- The dock/start menu launches **37 in-kernel apps** (see `src/apps.rs::AppKind`). Interactive ones include **Calculator** (click keys), **Notes** (NEXT pages), **Paint** (drag + palette), **System Monitor** (heap/cache/render stats), **Piano**, **Dice/Coin Flip**, **Calendar**, **Stopwatch** and **Games**. The Option B Linux shell carries that catalog plus five Linux-only extras (**Snake**, **Mines**, **Mail**, **Camera**, **Music**, **2048**, **Pong**, **Memory**, **Gallery**, **World Clock**, **Stocks**, **Tetris**, **Breakout**, **Whack**, **Typing**, **Puzzle 15**, **Simon**, **Metronome**) for 55 apps (`linux/goose-shell`), verifiable with `--all-apps`.
 - Dock/menu icons are **12×12 hand-authored pixel art** with per-app colors (`src/ui.rs: icon_art`), nearest-neighbour scaled so they stay crisp. Windows use **two soft translucent shadow passes**, a top sheen, a separator line and an app-colored accent dot instead of the old hard black box.
 
 ## Python + rewrite

@@ -1,0 +1,28 @@
+pkgname=goose-shell
+pkgver=0.1.1
+pkgrel=1
+pkgdesc="Goose OS Windows-11 + liquid-glass shell for CachyOS Linux"
+arch=('x86_64' 'i686')
+url="https://example.invalid/goose-os"
+license=('Unlicense')
+depends=('glibc')
+makedepends=('cargo' 'rust')
+options=('!lto')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$pkgname-$pkgver"
+    cargo build --release --locked --manifest-path linux/goose-shell/Cargo.toml
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm0755 linux/goose-shell/target/release/goose-shell "$pkgdir/usr/bin/goose-shell"
+    install -Dm0755 tools/goose-session "$pkgdir/usr/bin/goose-session"
+    # Render @PREFIX@ for system installs.
+    sed 's|@PREFIX@|/usr|g' tools/goose-session > "$pkgdir/usr/bin/goose-session"
+    chmod 0755 "$pkgdir/usr/bin/goose-session"
+    install -Dm644 packaging/cachyos/goose.desktop "$pkgdir/usr/share/xsessions/goose.desktop"
+    sed -i 's|@PREFIX@|/usr|g' "$pkgdir/usr/share/xsessions/goose.desktop"
+}
